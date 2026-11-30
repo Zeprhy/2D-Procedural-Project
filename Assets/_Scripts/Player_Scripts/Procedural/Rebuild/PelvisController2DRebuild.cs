@@ -119,6 +119,16 @@ public class PelvisController2DRebuild : MonoBehaviour
 
     private bool GetIsGrounded() => _movement != null && _movement.IsGrounded;
 
+    /// <summary>
+    /// Ground status untuk animasi: OverlapCircle bisa flicker saat slide di lereng,
+    /// tetapi foot sample kaki masih sah. Pakai keduanya agar tilt/landing dip tidak
+    /// ikut bergetar. Tidak dipakai untuk walk bob agar idle tidak berubah jadi bob.
+    /// </summary>
+    private bool GetEffectiveGrounded()
+    {
+        return GetIsGrounded() || (_legController != null && _legController.HasFootGroundSupport);
+    }
+
     #endregion
 
     private void UpdateLandingImpactDetection()
@@ -127,8 +137,8 @@ public class PelvisController2DRebuild : MonoBehaviour
         if (_landingCooldownTimer > 0f)
             _landingCooldownTimer -= dt;
 
-        bool isGroundedNow = GetIsGrounded();
         Vector2 vel = GetVelocity();
+        bool isGroundedNow = GetEffectiveGrounded();
 
         if (isGroundedNow)
         {
@@ -203,7 +213,7 @@ public class PelvisController2DRebuild : MonoBehaviour
         Vector2 vel = GetVelocity();
         float currentVx = vel.x;
         float facingDir = _facingReference != null ? Mathf.Sign(_facingReference.lossyScale.x) : 1f;
-        bool grounded = GetIsGrounded();
+        bool grounded = GetEffectiveGrounded();
 
         float forwardLeanAngle = 0f;
         if (grounded && Mathf.Abs(currentVx) > 0.15f)

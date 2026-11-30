@@ -98,6 +98,13 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     public LocomotionState CurrentState { get; private set; } = LocomotionState.Idle;
     public float WalkCycleNormalized { get; private set; }
 
+    /// <summary>
+    /// Foot sample masih valid dan karakter tidak sedang jatuh cepat.
+    /// Dipakai pelvis agar tidak bereaksi terhadap flicker IsGrounded saat slide di lereng.
+    /// </summary>
+    public bool HasFootGroundSupport => (_leftSample.valid || _rightSample.valid) &&
+                                        GetVelocity().y >= -_airborneVelocityThreshold;
+
     private Vector3 _leftPlantedPos;
     private Vector3 _rightPlantedPos;
     private Quaternion _leftPlantedRot = Quaternion.identity;
@@ -169,8 +176,10 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         if (_stepRetryTimer > 0f) _stepRetryTimer -= dt;
         if (_stepCooldownTimer > 0f) _stepCooldownTimer -= dt;
 
-        bool bodyMoved = (transform.position - _settledBodyPos).sqrMagnitude > 0.0001f;
-        if (!_isIdleSettled || bodyMoved || CurrentState != LocomotionState.Idle)
+        // Sampling berbasis ambang posisi 0.01m membuat sample tidak di-refresh tiap
+        // frame saat body meluncur pelan. Pakai velocity agar sample selalu segar.
+        bool sliding = Mathf.Abs(GetVelocity().x) > _walkExitSpeed;
+        if (!_isIdleSettled || sliding || CurrentState != LocomotionState.Idle)
             RefreshGroundSamples();
 
         UpdateLocomotionState();
@@ -298,16 +307,19 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         Vector2 vel = GetVelocity();
         float dt = Time.deltaTime;
 
-        if (grounded)
+        bool hasGroundSample = _leftSample.valid || _rightSample.valid;
+        bool fallingFast = vel.y < -_airborneVelocityThreshold;
+        bool supportedByFeet = hasGroundSample && !fallingFast;
+
+        if (grounded || supportedByFeet)
             _groundGraceTimer = 0f;
         else if (CurrentState != LocomotionState.Airborne)
             _groundGraceTimer += dt;
 
-        bool hasGroundSample = _leftSample.valid || _rightSample.valid;
         bool isTrulyAirborne = !grounded &&
             (CurrentState == LocomotionState.Airborne ||
-             _groundGraceTimer >= _groundGraceDuration && !hasGroundSample ||
-             (vel.y < -_airborneVelocityThreshold && !hasGroundSample));
+             (_groundGraceTimer >= _groundGraceDuration && !supportedByFeet) ||
+             (fallingFast && !hasGroundSample));
 
         if (isTrulyAirborne)
         {
@@ -421,38 +433,48 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
             return;
         }
 
-        if (_isIdleSettled)
+        // Saat meluncur di lereng tanpa input, titik ground sample ikut bergerak
+        // bersama body. Latch "settled" berbasis ambang posisi membekukan sample
+        // beberapa frame lalu Lerp mengejar -> terlihat sebagai jitter/stick-slip.
+        bool sliding = Mathf.Abs(GetVelocity().x) > _walkExitSpeed;
+
+        if (_isIdleSettled && !sliding)
         {
-            if ((transform.position - _settledBodyPos).sqrMagnitude > 0.0001f)
-                _isIdleSettled = false;
-            else
-            {
-                WalkCycleNormalized = 0f;
-                return;
-            }
+            WalkCycleNormalized = 0f;
+            return;
         }
+
+        _isIdleSettled = false;
 
         SnapFootToGround(true, out Vector3 targetLeft, out Quaternion rotLeft);
         SnapFootToGround(false, out Vector3 targetRight, out Quaternion rotRight);
 
-        _leftPlantedPos = Vector3.Lerp(_leftPlantedPos, targetLeft, Time.deltaTime * 12f);
-        _leftPlantedRot = Quaternion.Slerp(_leftPlantedRot, rotLeft, Time.deltaTime * _footAlignSpeed);
-
-        _rightPlantedPos = Vector3.Lerp(_rightPlantedPos, targetRight, Time.deltaTime * 12f);
-        _rightPlantedRot = Quaternion.Slerp(_rightPlantedRot, rotRight, Time.deltaTime * _footAlignSpeed);
-
-        float diffL = (targetLeft - _leftPlantedPos).sqrMagnitude;
-        float diffR = (targetRight - _rightPlantedPos).sqrMagnitude;
-
-        if (diffL < 0.0001f && diffR < 0.0001f)
+        if (sliding)
         {
+            // Ikuti pijakan yang bergerak langsung agar tidak ada lag Lerp dan tidak
+            // ada siklus settle -> hard-snap -> unsettled.
             _leftPlantedPos = targetLeft;
             _rightPlantedPos = targetRight;
-            _leftPlantedRot = rotLeft;
-            _rightPlantedRot = rotRight;
-            _isIdleSettled = true;
-            _settledBodyPos = transform.position;
         }
+        else
+        {
+            _leftPlantedPos = Vector3.Lerp(_leftPlantedPos, targetLeft, Time.deltaTime * 12f);
+            _rightPlantedPos = Vector3.Lerp(_rightPlantedPos, targetRight, Time.deltaTime * 12f);
+
+            float diffL = (targetLeft - _leftPlantedPos).sqrMagnitude;
+            float diffR = (targetRight - _rightPlantedPos).sqrMagnitude;
+
+            if (diffL < 0.0001f && diffR < 0.0001f)
+            {
+                _leftPlantedPos = targetLeft;
+                _rightPlantedPos = targetRight;
+                _isIdleSettled = true;
+                _settledBodyPos = transform.position;
+            }
+        }
+
+        _leftPlantedRot = Quaternion.Slerp(_leftPlantedRot, rotLeft, Time.deltaTime * _footAlignSpeed);
+        _rightPlantedRot = Quaternion.Slerp(_rightPlantedRot, rotRight, Time.deltaTime * _footAlignSpeed);
 
         WalkCycleNormalized = 0f;
     }

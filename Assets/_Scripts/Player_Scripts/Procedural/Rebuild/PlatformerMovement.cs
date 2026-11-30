@@ -75,13 +75,14 @@ public class PlatformerMovement : MonoBehaviour
     {
         if (_rigidbody == null) _rigidbody = GetComponent<Rigidbody2D>();
         _rigidbody.freezeRotation = true;
+        UpdateGroundedState();
     }
 
     private void Update()
     {
-        UpdateGroundedState();
-
         if (Freeze) return;
+        // _isGrounded sudah dihitung di FixedUpdate (dan sekali di Start),
+        // sehingga jump tetap memakai status ground terbaru tanpa query di frame.
         if (Input.GetButtonDown("Jump") && _isGrounded)
             _rigidbody.linearVelocity = new Vector2(_rigidbody.linearVelocity.x, _jumpForce);
     }
@@ -125,14 +126,30 @@ public class PlatformerMovement : MonoBehaviour
         }
 
         ApplyStepClimb();
+
+        // Ground check dihitung setelah semua perubahan fisik-step agar posisi query
+        // konsisten dengan Rigidbody2D dan tidak terpengaruh interpolasi Transform.
+        UpdateGroundedState();
     }
 
     public void ApplyMicroRecoil(float recoilForce, float hitDirectionX) => _recoilVelocityX = -hitDirectionX * recoilForce;
 
     private void UpdateGroundedState()
     {
-        bool detected = _groundCheckPoint != null &&
-                        Physics2D.OverlapCircle(_groundCheckPoint.position, _groundCheckRadius, _groundLayer);
+        Vector2 checkPoint = Vector2.zero;
+        bool hasCheckPoint = _groundCheckPoint != null;
+        if (hasCheckPoint)
+        {
+            // Dasar query memakai posisi physics Rigidbody2D. Jika Interpolate aktif,
+            // Transform bisa berada di posisi antar-step dan membuat overlap flicker.
+            Vector2 bodyPos = _rigidbody != null
+                ? _rigidbody.position
+                : (Vector2)transform.position;
+            checkPoint = bodyPos + (Vector2)(_groundCheckPoint.position - transform.position);
+        }
+
+        bool detected = hasCheckPoint &&
+                        Physics2D.OverlapCircle(checkPoint, _groundCheckRadius, _groundLayer);
 
         if (detected || _isClimbing)
         {
@@ -149,7 +166,7 @@ public class PlatformerMovement : MonoBehaviour
             return;
         }
 
-        _groundGraceTimer += Time.deltaTime;
+        _groundGraceTimer += Time.fixedDeltaTime;
         if (_groundGraceTimer >= _groundGraceTime)
             _isGrounded = false;
     }
