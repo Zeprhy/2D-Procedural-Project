@@ -303,11 +303,10 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         else if (CurrentState != LocomotionState.Airborne)
             _groundGraceTimer += dt;
 
-        // PERBAIKAN 1: Filter Airborne Cerdas (Jangan trigger airborne jika masih menempel di tanah lereng)
         bool hasGroundSample = _leftSample.valid || _rightSample.valid;
         bool isTrulyAirborne = !grounded &&
             (CurrentState == LocomotionState.Airborne ||
-             _groundGraceTimer >= _groundGraceDuration ||
+             _groundGraceTimer >= _groundGraceDuration && !hasGroundSample ||
              (vel.y < -_airborneVelocityThreshold && !hasGroundSample));
 
         if (isTrulyAirborne)
