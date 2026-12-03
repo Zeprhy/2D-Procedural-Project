@@ -10124,7 +10124,7 @@ MonoBehaviour:
     m_Bits: 4096
   _obstacleLayer:
     serializedVersion: 2
-    m_Bits: 1048576
+    m_Bits: 1049600
   _energyCore: {fileID: 0}
   _energyBurstRenderer: {fileID: 5830647815668598067}
   _energyBurstSprites:

@@ -298,6 +298,7 @@ MonoBehaviour:
     m_Bits: 4096
   _obstacleLayer:
     serializedVersion: 2
-    m_Bits: 1048576
+    m_Bits: 1049600
   _vfxController: {fileID: 0}
   _damageTextPrefab: {fileID: 6164039436554372379, guid: 70aa6f87fc8f2794eab96c01cd910dbd, type: 3}
+  _debrisSpawner: {fileID: 0}

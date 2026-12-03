@@ -21,10 +21,9 @@ public class EnergyProjectile2D : MonoBehaviour
     [SerializeField] private CombatVFXController _vfxController;
     [SerializeField] private DamagePopUp2D _damageTextPrefab;
 
-    // SFX References (set via Initialize from GunWeaponSO)
-    private AudioClip _impactEnemyClip;
-    private AudioClip _impactWallClip;
-    private float _impactPitchVariation;
+    [Header("Environment Impact Debris")]
+    [Tooltip("Spawner for physical debris when hitting Wall or Ground.")]
+    [SerializeField] private ImpactDebrisSpawner2D _debrisSpawner;
 
     private Rigidbody2D _rb;
     private Collider2D _col;
@@ -44,7 +43,22 @@ public class EnergyProjectile2D : MonoBehaviour
         _rb.interpolation = RigidbodyInterpolation2D.Interpolate;
 
         if (_vfxController == null)
+        {
+#if UNITY_2023_1_OR_NEWER
             _vfxController = FindFirstObjectByType<CombatVFXController>();
+#else
+            _vfxController = FindObjectOfType<CombatVFXController>();
+#endif
+        }
+
+        if (_debrisSpawner == null)
+        {
+#if UNITY_2023_1_OR_NEWER
+            _debrisSpawner = FindFirstObjectByType<ImpactDebrisSpawner2D>();
+#else
+            _debrisSpawner = FindObjectOfType<ImpactDebrisSpawner2D>();
+#endif
+        }
     }
 
     private void Update()
@@ -83,14 +97,7 @@ public class EnergyProjectile2D : MonoBehaviour
         if (vfxController != null) _vfxController = vfxController;
         if (damageTextPrefab != null) _damageTextPrefab = damageTextPrefab;
 
-        // Cache SFX from GunWeaponSO
-        if (gunData != null)
-        {
-            _impactEnemyClip = gunData.ImpactEnemyClip;
-            _impactWallClip = gunData.ImpactWallClip;
-            _impactPitchVariation = gunData.ImpactPitchVariation;
-        }
-
+        // Abaikan tabrakan fisik dengan tubuh pemain
         if (_owner != null)
         {
             Collider2D[] ownerColliders = _owner.GetComponentsInChildren<Collider2D>();
@@ -119,6 +126,7 @@ public class EnergyProjectile2D : MonoBehaviour
         if (collision.GetComponent<EnergyProjectile2D>() != null)
             return;
 
+        // 1. CEK TARGET MUSUH (IDamageable)
         bool isTargetLayer = (_targetLayer.value == 0) || (((1 << collision.gameObject.layer) & _targetLayer.value) != 0);
 
         if (isTargetLayer)
@@ -149,12 +157,6 @@ public class EnergyProjectile2D : MonoBehaviour
                     _vfxController.PlayEnergyImpact(contactPoint, knockbackDir);
                 }
 
-                // SFX: Bullet impact enemy
-                if (_impactEnemyClip != null && AudioManager.Instance != null)
-                {
-                    AudioManager.Instance.PlaySFX(_impactEnemyClip, contactPoint, 1f, _impactPitchVariation);
-                }
-
                 // E. Terapkan Damage ke Musuh (Memicu White Flash & Squash)
                 damageable.TakeDamage(_damage, finalKnockback);
 
@@ -163,19 +165,54 @@ public class EnergyProjectile2D : MonoBehaviour
             }
         }
 
+        // 2. CEK RINTANGAN LINGKUNGAN (Ground & Wall)
         if (((1 << collision.gameObject.layer) & _obstacleLayer.value) != 0)
         {
             _hasHit = true;
 
-            // SFX: Bullet impact wall/obstacle
-            if (_impactWallClip != null && AudioManager.Instance != null)
-            {
-                AudioManager.Instance.PlaySFX(_impactWallClip, transform.position, 1f, _impactPitchVariation);
-            }
+            // Spawn debris particles away from the obstacle surface
+            SpawnObstacleImpactDebris(collision);
 
             Despawn();
             return;
         }
+    }
+
+    private void SpawnObstacleImpactDebris(Collider2D obstacleCollider)
+    {
+        if (_debrisSpawner == null) return;
+
+        // Determine projectile incoming direction
+        Vector2 flightDir = (_rb != null && _rb.linearVelocity.sqrMagnitude > 0.001f)
+            ? _rb.linearVelocity.normalized
+            : (Vector2)transform.right;
+
+        Vector2 fallbackNormal = -flightDir;
+
+        // Probe slightly behind the projectile position to ensure the probe is outside the obstacle
+        Vector2 probePoint = (Vector2)transform.position - (flightDir * 0.15f);
+        Vector2 impactPoint = obstacleCollider.ClosestPoint(probePoint);
+
+        // Calculate surface normal pointing from the obstacle surface towards the incoming probe point
+        Vector2 diff = probePoint - impactPoint;
+        Vector2 estimatedNormal;
+
+        if (diff.sqrMagnitude > 0.0001f)
+        {
+            estimatedNormal = diff.normalized;
+
+            // Ensure normal points generally back along the incoming trajectory (out of the wall)
+            if (Vector2.Dot(estimatedNormal, fallbackNormal) <= 0.1f)
+            {
+                estimatedNormal = fallbackNormal;
+            }
+        }
+        else
+        {
+            estimatedNormal = fallbackNormal;
+        }
+
+        _debrisSpawner.SpawnDebris(impactPoint, estimatedNormal);
     }
 
     private void Despawn()

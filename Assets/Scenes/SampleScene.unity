@@ -2295,6 +2295,60 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &1880057697
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1880057699}
+  - component: {fileID: 1880057698}
+  m_Layer: 0
+  m_Name: DebrisSpawner_Test
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &1880057698
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1880057697}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 2881349f6ee7ef84888e5548ed82be44, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::ImpactDebrisSpawner2D
+  _debrisPrefab: {fileID: 1031933076749677229, guid: 9d1176484fd42724882c9e4d93045957, type: 3}
+  _debrisCount: 5
+  _impulseStrength: 2.5
+  _spreadAngle: 65
+  _randomTorque: 3
+  _gravityScale: 1.5
+  _lifetime: 1.2
+  _fadeDuration: 0.3
+  _enableDebugKey: 1
+  _debugKey: 116
+--- !u!4 &1880057699
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1880057697}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: -3.82045, y: -3.01859, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1928302425
 GameObject:
   m_ObjectHideFlags: 0
@@ -2672,3 +2726,4 @@ SceneRoots:
   - {fileID: 227332113}
   - {fileID: 418427070}
   - {fileID: 1829230222}
+  - {fileID: 1880057699}
