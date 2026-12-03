@@ -1,38 +1,20 @@
 using UnityEngine;
 
 /// <summary>
-/// Spawns physical debris chunks upon impact, directing them away from surfaces using collision normals.
+/// Spawns the Rock Debris + Dust particle VFX on environmental impacts.
+/// The VFX instance is oriented so the particles burst away from the surface normal.
+/// API: SpawnDebris(Vector2 impactPosition, Vector2 surfaceNormal)
 /// </summary>
 [DisallowMultipleComponent]
 public class ImpactDebrisSpawner2D : MonoBehaviour
 {
-    [Header("Prefab")]
-    [Tooltip("The debris chunk prefab to spawn (must have Rigidbody2D and SpriteRenderer).")]
-    [SerializeField] private GameObject _debrisPrefab;
+    [Header("VFX Prefab")]
+    [Tooltip("Particle System VFX prefab (Rock Fragments + Dust) spawned per impact.")]
+    [SerializeField] private GameObject _vfxPrefab;
 
     [Header("Spawn Settings")]
-    [Tooltip("Number of debris chunks spawned per impact.")]
-    [SerializeField] private int _debrisCount = 5;
-
-    [Tooltip("Base speed applied to each debris chunk.")]
-    [SerializeField] private float _impulseStrength = 2.5f;
-
-    [Tooltip("Total cone angle (in degrees) centered on the surface normal where debris can fly.")]
-    [Range(0f, 180f)]
-    [SerializeField] private float _spreadAngle = 65f;
-
-    [Tooltip("Maximum random rotational torque applied to chunks.")]
-    [SerializeField] private float _randomTorque = 3f;
-
-    [Header("Physics & Visual Overrides")]
-    [Tooltip("Gravity scale applied to spawned debris chunks.")]
-    [SerializeField] private float _gravityScale = 1.5f;
-
-    [Tooltip("Lifetime of spawned chunks before they disappear.")]
-    [SerializeField] private float _lifetime = 1.2f;
-
-    [Tooltip("Fade-out duration for spawned chunks.")]
-    [SerializeField] private float _fadeDuration = 0.3f;
+    [Tooltip("Total lifetime (seconds) before the spawned VFX instance is destroyed. Should be >= the longest particle lifetime.")]
+    [SerializeField] private float _vfxLifetime = 1.6f;
 
     [Header("Editor Debugging")]
     [SerializeField] private bool _enableDebugKey = false;
@@ -44,49 +26,44 @@ public class ImpactDebrisSpawner2D : MonoBehaviour
             SpawnDebris(transform.position, Vector2.up);
     }
 
+    /// <summary>
+    /// Spawns the debris VFX at the impact position, oriented so it bursts away from the surface.
+    /// </summary>
+    /// <param name="impactPosition">World position of the impact.</param>
+    /// <param name="surfaceNormal">World-space surface normal pointing away from the obstacle.</param>
     public void SpawnDebris(Vector2 impactPosition, Vector2 surfaceNormal)
     {
-        if (_debrisPrefab == null)
+        if (_vfxPrefab == null)
         {
-            Debug.LogWarning("[ImpactDebrisSpawner2D] Debris Prefab reference is missing. No debris will be spawned.", this);
-            return ;
+            Debug.LogWarning("[ImpactDebrisSpawner2D] VFX Prefab reference is missing. No debris will be spawned.", this);
+            return;
         }
 
-        if (surfaceNormal.sqrMagnitude < 0.001f)
+        // Never allow a zero normal: default to up.
+        if (surfaceNormal.sqrMagnitude < 0.0001f)
             surfaceNormal = Vector2.up;
-        else
-            surfaceNormal.Normalize();
+        surfaceNormal.Normalize();
 
-        float baseAngle = Mathf.Atan2(surfaceNormal.y, surfaceNormal.x) * Mathf.Rad2Deg;
-        for (int i = 0; i < _debrisCount; i++)
+        // The particle systems emit along their local +Y axis.
+        // Rotate around Z so local +Y aligns with the surface normal.
+        float angle = Mathf.Atan2(surfaceNormal.y, surfaceNormal.x) * Mathf.Rad2Deg - 90f;
+        Quaternion rotation = Quaternion.Euler(0f, 0f, angle);
+
+        GameObject instance = Instantiate(_vfxPrefab, new Vector3(impactPosition.x, impactPosition.y, 0f), rotation);
+
+        ParticleSystem[] systems = instance.GetComponentsInChildren<ParticleSystem>(true);
+        for (int i = 0; i < systems.Length; i++)
         {
-            float angleOffset = Random.Range(-_randomTorque, _randomTorque);
-            float finalAngleRad = (baseAngle + angleOffset) * Mathf.Deg2Rad;
-
-            Vector2 launchDirection = new Vector2(Mathf.Cos(finalAngleRad), Mathf.Sin(finalAngleRad));
-            float randomizedImpulse = _impulseStrength * Random.Range(0.8f, 1.2f);
-
-            GameObject chunkObj = Instantiate(_debrisPrefab, impactPosition, Quaternion.identity);
-
-            Rigidbody2D rb = chunkObj.GetComponent<Rigidbody2D>();
-            if (rb != null)
-            {
-                rb.gravityScale = _gravityScale;
-                rb.AddForce(launchDirection * randomizedImpulse, ForceMode2D.Impulse);
-
-                float torque = Random.Range(-_randomTorque, _randomTorque);
-                rb.AddTorque(torque, ForceMode2D.Impulse);
-
-                DebrisChunk2D chunk = chunkObj.GetComponent<DebrisChunk2D>();
-                if (chunk != null)
-                    chunk.Initialize(_lifetime, _fadeDuration);
-            }
+            if (systems[i] != null)
+                systems[i].Play(false);
         }
+
+        Destroy(instance, Mathf.Max(0.1f, _vfxLifetime));
     }
 
     [ContextMenu("Test Spawn (Upward)")]
     private void TestSpawnUpward() => SpawnDebris(transform.position, Vector2.up);
-    [ContextMenu("Test Spawn (Upward)")]
-    private void TestSpawnRightHand() => SpawnDebris(transform.position, Vector2.right);
-}
 
+    [ContextMenu("Test Spawn (Right)")]
+    private void TestSpawnRight() => SpawnDebris(transform.position, Vector2.right);
+}

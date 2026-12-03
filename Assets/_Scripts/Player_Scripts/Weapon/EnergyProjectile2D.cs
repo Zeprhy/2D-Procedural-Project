@@ -201,16 +201,33 @@ public class EnergyProjectile2D : MonoBehaviour
         {
             estimatedNormal = diff.normalized;
 
-            // Ensure normal points generally back along the incoming trajectory (out of the wall)
-            if (Vector2.Dot(estimatedNormal, fallbackNormal) <= 0.1f)
+            // Classify by dominant axis so the normal always points into open space.
+            if (Mathf.Abs(estimatedNormal.y) > Mathf.Abs(estimatedNormal.x))
             {
-                estimatedNormal = fallbackNormal;
+                // Ground / floor: the normal must face up.
+                estimatedNormal.y = Mathf.Abs(estimatedNormal.y);
+            }
+            else
+            {
+                // Wall: the normal must face away from the wall (both sides).
+                if (Vector2.Dot(estimatedNormal, fallbackNormal) <= 0.1f)
+                {
+                    estimatedNormal = fallbackNormal;
+                }
             }
         }
         else
         {
             estimatedNormal = fallbackNormal;
         }
+
+        // Final safety: never pass a zero vector to the spawner.
+        if (estimatedNormal.sqrMagnitude < 0.0001f)
+        {
+            estimatedNormal = fallbackNormal;
+        }
+
+        estimatedNormal.Normalize();
 
         _debrisSpawner.SpawnDebris(impactPoint, estimatedNormal);
     }
