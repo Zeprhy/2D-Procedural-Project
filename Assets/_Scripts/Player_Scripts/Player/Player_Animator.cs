@@ -12,10 +12,10 @@ public class Player_Animator : MonoBehaviour
     {
         if (_animator == null || _playerMovement == null) return;
 
-        if (_animator.GetCurrentAnimatorStateInfo(0).IsTag("block"))
-            _playerMovement.Freeze = true;
-        else 
-            _playerMovement.Freeze = false;  
+        // if (_animator.GetCurrentAnimatorStateInfo(0).IsTag("block"))
+        //     _playerMovement.Freeze = true;
+        // else 
+        //     _playerMovement.Freeze = false;  
 
         bool isMoving = Mathf.Abs(_playerMovement.PlayerRigidbody.linearVelocity.x) > 0.2f;
         _animator.SetBool("isMoving", isMoving);
