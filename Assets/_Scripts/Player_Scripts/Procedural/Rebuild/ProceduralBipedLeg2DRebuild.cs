@@ -352,17 +352,19 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
 
         bool hasGroundSample = _leftSample.valid || _rightSample.valid;
         bool fallingFast = vel.y < -_airborneVelocityThreshold;
-        bool supportedByFeet = hasGroundSample && !fallingFast;
+        
+        bool ascending = vel.y > 0.1f;
+        bool supportedByFeet = hasGroundSample && !fallingFast && !ascending;
 
         if (grounded || supportedByFeet)
             _groundGraceTimer = 0f;
         else if (CurrentState != LocomotionState.Airborne)
             _groundGraceTimer += dt;
 
-        bool isTrulyAirborne = !grounded &&
-            (CurrentState == LocomotionState.Airborne ||
-             (_groundGraceTimer >= _groundGraceDuration && !supportedByFeet) ||
-             (fallingFast && !hasGroundSample));
+        bool isTrulyAirborne = !grounded && (CurrentState == LocomotionState.Airborne 
+        || (ascending && !supportedByFeet) 
+        || (_groundGraceTimer >= _groundGraceDuration || !supportedByFeet) 
+        || fallingFast && !hasGroundSample);
 
         if (isTrulyAirborne)
         {
