@@ -88,7 +88,7 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     [Header("Planted Foot Release")]
     [Tooltip("Selisih Y maksimum antara foot planted dan ground sample sebelum foot dilepas")]
     [SerializeField] private float _maxPlantedSnapY = 0.25f;
-    [Tooltip("Rasio batas reach aman terhadap _maxLegReach sebelum planted foot dilepas")]
+    [Tooltip("Rasio batas reach aman terhadap effective leg reach sebelum planted foot dilepas (efektif minimum 1.0)")]
     [SerializeField][Range(0.5f, 1.2f)] private float _plantedReleaseReachMargin = 1.0f;
     [Tooltip("Kecepatan blend saat replant foot ke ground/home valid")]
     [SerializeField] private float _replantBlendSpeed = 16f;
@@ -125,7 +125,7 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     private float _landingTimeoutTimer;
     private float _stepRetryTimer;
 
-    // Per-foot cooldown (fix A1)
+    // Per-foot cooldown
     private float _leftCooldownTimer;
     private float _rightCooldownTimer;
 
@@ -135,11 +135,11 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
 
     private bool _isInitialized;
 
-    // Per-swing parameters (di-set pada TriggerStep, dipakai ProgressSwingStep)
+    // Per-swing parameters
     private float _currentSwingSpeed = 10f;
     private float _currentSwingHeight = 0.16f;
 
-    // Snapshot movement (Plan 8.1)
+    // Movement snapshot
     private Vector2 _tickVelocity;
     private bool _tickIsGrounded;
     private bool _tickIsMoving;
@@ -149,6 +149,12 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     private FootGroundSample _rightSample;
 
     private FootGroundSolver _groundSolver;
+
+    // Effective reach — auto-detected dari jarak aktual hip→ground saat home.
+    // Mencegah release-before-trigger ketika _maxLegReach di Inspector lebih kecil dari tinggi hip karakter.
+    private float _effectiveMaxLegReach;
+    private bool _warnedAboutReach;
+    private bool _warnedAboutMargin;
 
     public Vector3 LeftFootPosition => _leftTarget != null ? _leftTarget.position : _leftPlantedPos;
     public Vector3 RightFootPosition => _rightTarget != null ? _rightTarget.position : _rightPlantedPos;
@@ -167,6 +173,18 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     {
         _groundSolver = new FootGroundSolver();
         _groundSolver.Configure(_groundLayer);
+
+        // Fallback sebelum auto-detection
+        _effectiveMaxLegReach = Mathf.Max(0.01f, _maxLegReach);
+
+        if (_plantedReleaseReachMargin < 1.0f && !_warnedAboutMargin)
+        {
+            _warnedAboutMargin = true;
+            Debug.LogWarning(
+                $"[ProceduralBipedLeg2DRebuild] _plantedReleaseReachMargin ({_plantedReleaseReachMargin:F2}) < 1.0. " +
+                $"Release check akan menggunakan minimum efektif 1.0 untuk mencegah release-before-trigger.", this);
+        }
+
         InitializeStance();
     }
 
@@ -220,7 +238,7 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
             return;
         }
 
-        RefreshGroundSamples();
+        RefreshGroundSamples(); // juga triggers effective reach detection
 
         bool leftSnapped = SnapFootToGround(true, out _leftPlantedPos, out _leftPlantedRot);
         bool rightSnapped = SnapFootToGround(false, out _rightPlantedPos, out _rightPlantedRot);
@@ -241,12 +259,13 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         _isInitialized = true;
     }
 
-    #region Ground Sampling (delegated to FootGroundSolver)
+    #region Ground Sampling
 
     private void RefreshGroundSamples()
     {
         _leftSample = SampleFootGround(true);
         _rightSample = SampleFootGround(false);
+        TryUpdateEffectiveReach();
     }
 
     private FootGroundSample SampleFootGround(bool isLeft)
@@ -279,6 +298,36 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         if (count == 0) { normal = Vector2.up; return false; }
         normal = (sum / count).normalized;
         return true;
+    }
+
+    /// <summary>
+    /// Auto-detect effective leg reach dari jarak aktual hip ke ground sample saat home.
+    /// Jika jarak aktual > _maxLegReach, effective reach dinaikkan agar release tidak mem-bypass trigger.
+    /// </summary>
+    private void TryUpdateEffectiveReach()
+    {
+        float maxDetected = 0f;
+        if (_leftSample.valid && _leftHip != null)
+            maxDetected = Mathf.Max(maxDetected, Vector3.Distance(_leftSample.point, _leftHip.position));
+        if (_rightSample.valid && _rightHip != null)
+            maxDetected = Mathf.Max(maxDetected, Vector3.Distance(_rightSample.point, _rightHip.position));
+
+        if (maxDetected > 0.01f)
+        {
+            float candidate = maxDetected * 1.25f;
+            if (candidate > _effectiveMaxLegReach)
+                _effectiveMaxLegReach = candidate;
+
+            if (!_warnedAboutReach && maxDetected > _maxLegReach * 0.85f)
+            {
+                _warnedAboutReach = true;
+                Debug.LogWarning(
+                    $"[ProceduralBipedLeg2DRebuild] Detected hip-to-ground distance ({maxDetected:F2}m) " +
+                    $"approaches or exceeds _maxLegReach ({_maxLegReach:F2}m). " +
+                    $"Using effective reach {_effectiveMaxLegReach:F2}m. " +
+                    $"Consider raising _maxLegReach in Inspector untuk hasil yang lebih akurat.", this);
+            }
+        }
     }
 
     #endregion
@@ -424,7 +473,7 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
 
         float slopeFactor = Mathf.Lerp(1f, 1f - _slopeStrideScale, GetAverageSlope() / Mathf.Max(1f, _maxSlopeAngle));
         float stride = absVx * 2f * swingDuration;
-        stride = Mathf.Clamp(stride, _baseStepDistance, _maxLegReach * 0.85f);
+        stride = Mathf.Clamp(stride, _baseStepDistance, _effectiveMaxLegReach * 0.85f);
         stride *= slopeFactor;
 
         if (moveDir != facingDir) stride *= 0.80f;
@@ -436,23 +485,6 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         bool rightCandidate = false;
         float leftLag = 0f;
         float rightLag = 0f;
-
-        // TEMP DEBUG — hapus setelah diagnosis
-            bool dbg = Mathf.Abs(GetVelocity().x) > 1f;
-            if (dbg)
-            {
-                float distL = (_leftHip != null && _leftSample.valid)
-                    ? Vector3.Distance(_leftPlantedPos, _leftHip.position) : -1f;
-                float distR = (_rightHip != null && _rightSample.valid)
-                    ? Vector3.Distance(_rightPlantedPos, _rightHip.position) : -1f;
-                float releaseThr = _maxLegReach * _plantedReleaseReachMargin;
-                Debug.Log($"[F{Time.frameCount}] L={_leftFootState} R={_rightFootState} " +
-                        $"dL={distL:F2} dR={distR:F2} relThr={releaseThr:F2} " +
-                        $"Lx={_leftPlantedPos.x:F2} Rx={_rightPlantedPos.x:F2} " +
-                        $"hx={( _leftHome ? _leftHome.position.x : 0f):F2} " +
-                        $"bodyX={transform.position.x:F2} " +
-                        $"swingSpeed={_currentSwingSpeed:F2} prog={_stepProgress:F2}");
-            }
 
         if (_leftFootState == FootState.Planted && _leftCooldownTimer <= 0f)
         {
@@ -497,14 +529,13 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
             ? home.position.x - bodyPos.x
             : (isLeft ? -1f : 1f) * (_stanceWidth * 0.5f);
 
-        // Target prediktif: foot mendarat kira-kira di +stride/2 relatif body pada saat landing,
-        // dengan kompensasi perpindahan body selama swing (fix A2).
+        // Target prediktif: foot mendarat di +stride/2 relatif body saat landing,
+        // dikompensasi perpindahan body selama swing.
         float targetAhead = stride * 0.5f + absVx * swingDuration;
-        targetAhead = Mathf.Min(targetAhead, _maxLegReach * 0.85f);
+        targetAhead = Mathf.Min(targetAhead, _effectiveMaxLegReach * 0.85f);
 
         float predictedX = bodyPos.x + sideOffset + moveDir * targetAhead;
 
-        // Stair-aware target search (delegated ke solver)
         FootGroundSample tread = _groundSolver.SampleStairTread(
             predictedX, bodyPos.y, moveDir,
             _stairTreadProbeDistance, _raycastDistance,
@@ -520,7 +551,14 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         Quaternion landingRot = tread.rotation;
 
         Transform hip = isLeft ? _leftHip : _rightHip;
-        landingPos = ClampHyperextensionSmart(landingPos, hip);
+
+        // Clamp menggunakan predicted hip pada saat landing (bukan trigger time),
+        // agar target yang akan tercapai saat landing tidak ter-clamp berlebihan.
+        if (hip != null)
+        {
+            Vector3 predictedHipPos = hip.position + new Vector3(moveDir * absVx * swingDuration, 0f, 0f);
+            landingPos = ClampHyperextensionSmart(landingPos, predictedHipPos);
+        }
 
         if (isLeft)
         {
@@ -542,9 +580,6 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         _currentSwingSpeed = effectiveStepSpeed;
         _currentSwingHeight = effectiveStepHeight;
         _stepProgress = 0f;
-
-        Debug.Log($"[TriggerStep] isLeft={isLeft} moveDir={moveDir} stride={stride:F2} " +
-          $"tread.valid={tread.valid} tread.point={(tread.valid ? tread.point.ToString() : "none")}");
         return true;
     }
 
@@ -688,10 +723,21 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
             bool release = !stickSample.valid;
             if (!release && Mathf.Abs(stickSample.point.y - pos.y) > _maxPlantedSnapY)
                 release = true;
-            // Fix B5: release paksa jika hip sudah melampaui reach penuh, bukan margin.
-            if (!release && hip != null &&
-                Vector3.Distance(stickSample.point, hip.position) > _maxLegReach * _plantedReleaseReachMargin)
-                release = true;
+
+            // Overextension release — hanya berlaku jika kaki benar-benar tertinggal dari home
+            // (bukan saat kaki di posisi stance normal). Margin di-floor ke 1.0 untuk mencegah
+            // release-before-trigger ketika margin Inspector terlalu rendah.
+            if (!release && hip != null)
+            {
+                float homeLag = home != null ? Mathf.Abs(pos.x - home.position.x) : 0f;
+                if (homeLag > _stanceWidth * 0.5f)
+                {
+                    float effectiveMargin = Mathf.Max(_plantedReleaseReachMargin, 1.0f);
+                    float threshold = _effectiveMaxLegReach * effectiveMargin;
+                    if (Vector3.Distance(stickSample.point, hip.position) > threshold)
+                        release = true;
+                }
+            }
 
             if (!release)
             {
@@ -765,44 +811,51 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     }
 
     /// <summary>
-    /// Clamp target agar tidak melampaui reach penuh. Fallback selalu mengembalikan posisi
-    /// yang sudah di-clamp (fix B1: tidak lagi mengembalikan target overextended).
+    /// Overload: clamp dengan Transform hip (current position).
     /// </summary>
     private Vector3 ClampHyperextensionSmart(Vector3 targetPos, Transform hip)
     {
         if (hip == null) return targetPos;
+        return ClampHyperextensionSmart(targetPos, hip.position);
+    }
 
-        Vector3 hipToTarget = targetPos - hip.position;
+    /// <summary>
+    /// Clamp target agar tidak melampaui effective reach. Fallback selalu mengembalikan
+    /// posisi ground Y yang valid (tidak mengembalikan hip.y yang membuat kaki melayang).
+    /// </summary>
+    private Vector3 ClampHyperextensionSmart(Vector3 targetPos, Vector3 hipPos)
+    {
+        Vector3 hipToTarget = targetPos - hipPos;
         float dist = hipToTarget.magnitude;
-        float allowedReach = _maxLegReach;
+        float allowedReach = _effectiveMaxLegReach;
 
         if (dist <= allowedReach || dist <= 0.001f)
             return targetPos;
 
         Vector3 clampedDir = hipToTarget / dist;
-        float clampedX = hip.position.x + (clampedDir.x * allowedReach);
+        float clampedX = hipPos.x + (clampedDir.x * allowedReach);
 
-        // Re-raycast dari hip.y + 1.0 agar tidak miss saat climb.
-        Vector2 reRayOrigin = new Vector2(clampedX, hip.position.y + 1.0f);
+        // Re-raycast 1: dari hip.y + 1.0 (aman saat climb)
+        Vector2 reRayOrigin = new Vector2(clampedX, hipPos.y + 1.0f);
         if (_groundSolver.TryRaycastClosest(reRayOrigin, Vector2.down, _raycastDistance + 1.5f, out RaycastHit2D reHit) &&
             Vector2.Angle(reHit.normal, Vector2.up) <= _maxSlopeAngle)
         {
             Vector3 rePoint = (Vector3)reHit.point + (Vector3)(reHit.normal * _footYOffset);
             Vector3 reValidatedPos = new Vector3(clampedX, rePoint.y, targetPos.z);
-            if ((reValidatedPos - hip.position).magnitude <= allowedReach * 1.02f)
+            if ((reValidatedPos - hipPos).magnitude <= allowedReach * 1.02f)
                 return reValidatedPos;
         }
 
-        // Fallback: proyeksi dari hip.y ke bawah untuk dapat ground Y; jika tetap gagal,
-        // pakai Y hip (tidak overextended).
-        Vector2 fbOrigin = new Vector2(clampedX, hip.position.y);
-        if (_groundSolver.TryRaycastClosest(fbOrigin, Vector2.down, _maxLegReach * 2f, out RaycastHit2D fbHit) &&
+        // Fallback: proyeksi dari hip.y ke bawah
+        Vector2 fbOrigin = new Vector2(clampedX, hipPos.y);
+        if (_groundSolver.TryRaycastClosest(fbOrigin, Vector2.down, _effectiveMaxLegReach * 2f, out RaycastHit2D fbHit) &&
             Vector2.Angle(fbHit.normal, Vector2.up) <= _maxSlopeAngle)
         {
             Vector3 fbPoint = (Vector3)fbHit.point + (Vector3)(fbHit.normal * _footYOffset);
             return new Vector3(clampedX, fbPoint.y, targetPos.z);
         }
 
+        // Last-resort fallback: X di-clamp, Y dipertahankan dari target (ground Y asli).
         return new Vector3(clampedX, targetPos.y, targetPos.z);
     }
 
