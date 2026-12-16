@@ -2,6 +2,7 @@ using System;
 using UnityEngine;
 
 [DisallowMultipleComponent]
+[DefaultExecutionOrder(50)]
 public class ProceduralBipedLeg2DRebuild : MonoBehaviour
 {
     public enum LocomotionState
@@ -18,11 +19,11 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         Right
     }
 
-    private enum ActiveLeg
+    private enum FootState
     {
-        None,
-        Left,
-        Right
+        Planted,
+        Swing,
+        NeedsReplant
     }
 
     [Header("Target IK Kaki (Limb Solver 2D Targets)")]
@@ -76,7 +77,7 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     [SerializeField] private float _momentumStepSpeed = 0.4f;
     [Tooltip("Rasio jarak terhadap stride untuk memicu langkah")]
     [SerializeField] private float _stepTriggerRatio = 0.70f;
-    [Tooltip("Rasio jarak untuk re-arm langkah berikutnya")]
+    [Tooltip("Rasio jarak untuk re-arm langkah berikutnya (legacy - dipertahankan untuk kompatibilitas Inspector)")]
     [SerializeField] private float _stepRearmRatio = 0.40f;
     [Tooltip("Jeda minimum setelah langkah selesai sebelum langkah berikutnya")]
     [SerializeField] private float _stepCooldown = 0.05f;
@@ -93,6 +94,14 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     [Header("Debug")]
     [SerializeField] private bool _drawDebugGizmos = true;
 
+    [Header("Planted Foot Release")]
+    [Tooltip("Selisih Y maksimum antara foot planted dan ground sample sebelum foot dilepas (step/ledge)")]
+    [SerializeField] private float _maxPlantedSnapY = 0.25f;
+    [Tooltip("Rasio batas reach aman terhadap _maxLegReach sebelum planted foot dilepas")]
+    [SerializeField][Range(0.5f, 1.2f)] private float _plantedReleaseReachMargin = 1.0f;
+    [Tooltip("Kecepatan blend saat replant foot ke ground/home valid")]
+    [SerializeField] private float _replantBlendSpeed = 16f;
+
     public event Action<FootSide, Vector3> OnFootstep;
 
     public LocomotionState CurrentState { get; private set; } = LocomotionState.Idle;
@@ -102,13 +111,17 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     /// Foot sample masih valid dan karakter tidak sedang jatuh cepat.
     /// Dipakai pelvis agar tidak bereaksi terhadap flicker IsGrounded saat slide di lereng.
     /// </summary>
-    public bool HasFootGroundSupport => (_leftSample.valid || _rightSample.valid) &&
-                                        GetVelocity().y >= -_airborneVelocityThreshold;
+    public bool HasFootGroundSupport => (_leftSample.valid || _rightSample.valid ||
+                                          _leftFootState == FootState.Planted || _rightFootState == FootState.Planted) &&
+                                        _tickVelocity.y >= -_airborneVelocityThreshold;
 
     private Vector3 _leftPlantedPos;
     private Vector3 _rightPlantedPos;
     private Quaternion _leftPlantedRot = Quaternion.identity;
     private Quaternion _rightPlantedRot = Quaternion.identity;
+
+    private FootState _leftFootState = FootState.NeedsReplant;
+    private FootState _rightFootState = FootState.NeedsReplant;
 
     private Vector3 _leftSwingStart;
     private Vector3 _leftSwingTarget;
@@ -120,24 +133,26 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     private Quaternion _rightSwingStartRot = Quaternion.identity;
     private Quaternion _rightTargetRot = Quaternion.identity;
 
-    private ActiveLeg _activeSwingLeg = ActiveLeg.None;
     private float _stepProgress;
     private bool _lastSteppedLeft;
     private float _landingTimeoutTimer;
     private float _stepRetryTimer;
     private float _stepCooldownTimer;
 
-    private bool _leftStepArmed = true;
-    private bool _rightStepArmed = true;
-
-    private bool _isIdleSettled;
-    private Vector3 _settledBodyPos;
-
     private float _groundGraceTimer;
     private float _walkEnterTimer;
     private float _walkExitTimer;
 
     private bool _isInitialized;
+
+    private ContactFilter2D _groundContactFilter;
+    private readonly RaycastHit2D[] _groundHitBuffer = new RaycastHit2D[4];
+
+    // Snapshot movement yang dibaca sekali di awal Update (Plan 8.1).
+    private Vector2 _tickVelocity;
+    private bool _tickIsGrounded;
+    private bool _tickIsMoving;
+    private float _tickMoveInputDir;
 
     private struct FootGroundSample
     {
@@ -154,6 +169,8 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     public Vector3 LeftFootPosition => _leftTarget != null ? _leftTarget.position : _leftPlantedPos;
     public Vector3 RightFootPosition => _rightTarget != null ? _rightTarget.position : _rightPlantedPos;
 
+    private bool HasActiveSwing => _leftFootState == FootState.Swing || _rightFootState == FootState.Swing;
+
     private void Awake()
     {
         if (_movement == null)
@@ -165,6 +182,7 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
 
     private void Start()
     {
+        ConfigureGroundFilter();
         InitializeStance();
     }
 
@@ -172,18 +190,15 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     {
         if (!_isInitialized) return;
 
+        CaptureMovementSnapshot();
+
         float dt = Time.deltaTime;
         if (_stepRetryTimer > 0f) _stepRetryTimer -= dt;
         if (_stepCooldownTimer > 0f) _stepCooldownTimer -= dt;
 
-        // Sampling berbasis ambang posisi 0.01m membuat sample tidak di-refresh tiap
-        // frame saat body meluncur pelan. Pakai velocity agar sample selalu segar.
-        bool sliding = Mathf.Abs(GetVelocity().x) > _walkExitSpeed;
-        if (!_isIdleSettled || sliding || CurrentState != LocomotionState.Idle)
-            RefreshGroundSamples();
-
+        RefreshGroundSamples();
         UpdateLocomotionState();
-        ProcessCurrentState();
+        ProcessCurrentState(dt);
     }
 
     private void LateUpdate()
@@ -194,23 +209,35 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
 
     #region Safe Movement Queries
 
-    private Vector2 GetVelocity()
+    private void CaptureMovementSnapshot()
     {
         if (_movement != null && _movement.PlayerRigidbody != null)
-            return _movement.PlayerRigidbody.linearVelocity;
+            _tickVelocity = _movement.PlayerRigidbody.linearVelocity;
+        else
+            _tickVelocity = Vector2.zero;
 
-        return Vector2.zero;
+        _tickIsGrounded = _movement != null && _movement.IsGrounded;
+        _tickIsMoving = _movement != null && _movement.IsMoving;
+        _tickMoveInputDir = _movement != null ? _movement.MoveInputDirection : 0f;
     }
 
-    private bool GetIsGrounded() => _movement != null && _movement.IsGrounded;
+    private Vector2 GetVelocity() => _tickVelocity;
 
-    private bool GetIsMoving()
-    {
-        if (_movement == null) return false;
-        return Mathf.Abs(GetVelocity().x) > _walkExitSpeed || _movement.IsMoving;
-    }
+    private bool GetIsGrounded() => _tickIsGrounded;
+
+    private bool GetIsMoving() => _tickIsMoving || Mathf.Abs(_tickVelocity.x) > _walkExitSpeed;
 
     #endregion
+
+    private void ConfigureGroundFilter()
+    {
+        _groundContactFilter = new ContactFilter2D
+        {
+            useLayerMask = true,
+            useTriggers = false
+        };
+        _groundContactFilter.SetLayerMask(_groundLayer);
+    }
 
     private void InitializeStance()
     {
@@ -222,8 +249,10 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
 
         RefreshGroundSamples();
 
-        SnapFootToGround(true, out _leftPlantedPos, out _leftPlantedRot);
-        SnapFootToGround(false, out _rightPlantedPos, out _rightPlantedRot);
+        bool leftSnapped = SnapFootToGround(true, out _leftPlantedPos, out _leftPlantedRot);
+        bool rightSnapped = SnapFootToGround(false, out _rightPlantedPos, out _rightPlantedRot);
+        _leftFootState = leftSnapped ? FootState.Planted : FootState.NeedsReplant;
+        _rightFootState = rightSnapped ? FootState.Planted : FootState.NeedsReplant;
 
         _leftSwingStart = _leftPlantedPos;
         _leftSwingTarget = _leftPlantedPos;
@@ -235,8 +264,6 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         _rightSwingStartRot = _rightPlantedRot;
         _rightTargetRot = _rightPlantedRot;
 
-        _isIdleSettled = true;
-        _settledBodyPos = transform.position;
         ApplyTargetTransforms();
         _isInitialized = true;
     }
@@ -249,21 +276,38 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         _rightSample = SampleFootGround(false);
     }
 
-    private FootGroundSample SampleFootGround(bool isLeft)
+    private bool TryRaycastClosest(Vector2 origin, Vector2 direction, float distance, out RaycastHit2D closestHit)
+    {
+        int hitCount = Physics2D.Raycast(origin, direction, _groundContactFilter, _groundHitBuffer, distance);
+        float bestDistance = float.PositiveInfinity;
+        closestHit = default;
+        bool found = false;
+
+        for (int i = 0; i < hitCount; i++)
+        {
+            RaycastHit2D hit = _groundHitBuffer[i];
+            if (hit.collider == null) continue;
+            if (hit.distance < bestDistance)
+            {
+                bestDistance = hit.distance;
+                closestHit = hit;
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    private FootGroundSample BuildFootSample(RaycastHit2D hit, float z)
     {
         FootGroundSample sample = default;
-        Transform home = isLeft ? _leftHome : _rightHome;
-        if (home == null) return sample;
-
-        Vector3 origin = home.position + Vector3.up * 0.5f;
-        RaycastHit2D hit = Physics2D.Raycast(origin, Vector2.down, _raycastDistance, _groundLayer);
         if (hit.collider == null) return sample;
 
         float slope = Vector2.Angle(hit.normal, Vector2.up);
         if (slope > _maxSlopeAngle) return sample;
 
         Vector3 point = (Vector3)hit.point + (Vector3)(hit.normal * _footYOffset);
-        point.z = home.position.z;
+        point.z = z;
 
         sample.valid = true;
         sample.point = point;
@@ -271,6 +315,27 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         sample.rotation = CalculateFootRotation(hit.normal);
         sample.slopeAngle = slope;
         return sample;
+    }
+
+    private FootGroundSample SampleFootGround(bool isLeft)
+    {
+        Transform home = isLeft ? _leftHome : _rightHome;
+        if (home == null) return default;
+
+        Vector2 origin = (Vector2)home.position + Vector2.up * 0.5f;
+        if (!TryRaycastClosest(origin, Vector2.down, _raycastDistance, out RaycastHit2D hit))
+            return default;
+
+        return BuildFootSample(hit, home.position.z);
+    }
+
+    private FootGroundSample SampleGroundAtX(float worldX, float originY, float z)
+    {
+        Vector2 origin = new Vector2(worldX, originY + 0.5f);
+        if (!TryRaycastClosest(origin, Vector2.down, _raycastDistance, out RaycastHit2D hit))
+            return default;
+
+        return BuildFootSample(hit, z);
     }
 
     private float GetAverageSlope()
@@ -326,9 +391,9 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
             if (CurrentState != LocomotionState.Airborne)
             {
                 CurrentState = LocomotionState.Airborne;
-                _activeSwingLeg = ActiveLeg.None;
                 _stepProgress = 0f;
-                _isIdleSettled = false;
+                _leftFootState = FootState.NeedsReplant;
+                _rightFootState = FootState.NeedsReplant;
             }
             return;
         }
@@ -337,7 +402,6 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         {
             CurrentState = LocomotionState.Landing;
             _landingTimeoutTimer = 0.35f;
-            _isIdleSettled = false;
             return;
         }
 
@@ -350,23 +414,33 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
             float dyL = validL ? Mathf.Abs(_leftPlantedPos.y - _leftSample.point.y) : float.PositiveInfinity;
             float dyR = validR ? Mathf.Abs(_rightPlantedPos.y - _rightSample.point.y) : float.PositiveInfinity;
 
-            bool feetGrounded = (validL && dyL <= _landingContactTolerance) || 
+            bool feetGrounded = (validL && dyL <= _landingContactTolerance) ||
                                 (validR && dyR <= _landingContactTolerance);
 
-            // PERBAIKAN 2: Begitu landing selesai/timeout, snap kaki ke tanah valid agar tidak menggantung di udara
+            // Begitu landing selesai/timeout, snap kaki ke tanah valid agar tidak menggantung di udara
             if (feetGrounded || _landingTimeoutTimer <= 0f)
             {
-                if (validL) _leftPlantedPos = _leftSample.point;
-                if (validR) _rightPlantedPos = _rightSample.point;
+                if (validL)
+                {
+                    _leftPlantedPos = _leftSample.point;
+                    _leftPlantedRot = _leftSample.rotation;
+                }
+                if (validR)
+                {
+                    _rightPlantedPos = _rightSample.point;
+                    _rightPlantedRot = _rightSample.rotation;
+                }
+
+                _leftFootState = validL ? FootState.Planted : FootState.NeedsReplant;
+                _rightFootState = validR ? FootState.Planted : FootState.NeedsReplant;
 
                 CurrentState = GetIsMoving() ? LocomotionState.Walking : LocomotionState.Idle;
-                _isIdleSettled = false;
             }
             return;
         }
 
         float absVx = Mathf.Abs(vel.x);
-        bool inputMoving = _movement != null && _movement.IsMoving;
+        bool inputMoving = _tickIsMoving;
         bool wantsWalk = inputMoving || absVx > _walkEnterSpeed;
         bool wantsIdle = !inputMoving && absVx < _walkExitSpeed;
 
@@ -398,172 +472,120 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         if (CurrentState != targetState)
         {
             CurrentState = targetState;
-            if (CurrentState == LocomotionState.Idle)
-                _isIdleSettled = false;
-
             _walkEnterTimer = 0f;
             _walkExitTimer = 0f;
         }
     }
 
-    private void ProcessCurrentState()
+    private void ProcessCurrentState(float dt)
     {
         switch (CurrentState)
         {
             case LocomotionState.Idle:
-                ProcessIdleState();
+                ProcessIdleState(dt);
                 break;
             case LocomotionState.Walking:
-                ProcessWalkingState();
+                ProcessWalkingState(dt);
                 break;
             case LocomotionState.Airborne:
-                ProcessAirborneState();
+                ProcessAirborneState(dt);
                 break;
             case LocomotionState.Landing:
-                ProcessLandingState();
+                ProcessLandingState(dt);
                 break;
         }
     }
 
-    private void ProcessIdleState()
+    private void ProcessIdleState(float dt)
     {
-        if (_activeSwingLeg != ActiveLeg.None)
+        StickNonSwingFeet(dt);
+
+        if (HasActiveSwing)
         {
-            ProgressSwingStep();
+            ProgressSwingStep(dt);
             return;
         }
-
-        // Saat meluncur di lereng tanpa input, titik ground sample ikut bergerak
-        // bersama body. Latch "settled" berbasis ambang posisi membekukan sample
-        // beberapa frame lalu Lerp mengejar -> terlihat sebagai jitter/stick-slip.
-        bool sliding = Mathf.Abs(GetVelocity().x) > _walkExitSpeed;
-
-        if (_isIdleSettled && !sliding)
-        {
-            WalkCycleNormalized = 0f;
-            return;
-        }
-
-        _isIdleSettled = false;
-
-        SnapFootToGround(true, out Vector3 targetLeft, out Quaternion rotLeft);
-        SnapFootToGround(false, out Vector3 targetRight, out Quaternion rotRight);
-
-        if (sliding)
-        {
-            // Ikuti pijakan yang bergerak langsung agar tidak ada lag Lerp dan tidak
-            // ada siklus settle -> hard-snap -> unsettled.
-            _leftPlantedPos = targetLeft;
-            _rightPlantedPos = targetRight;
-        }
-        else
-        {
-            _leftPlantedPos = Vector3.Lerp(_leftPlantedPos, targetLeft, Time.deltaTime * 12f);
-            _rightPlantedPos = Vector3.Lerp(_rightPlantedPos, targetRight, Time.deltaTime * 12f);
-
-            float diffL = (targetLeft - _leftPlantedPos).sqrMagnitude;
-            float diffR = (targetRight - _rightPlantedPos).sqrMagnitude;
-
-            if (diffL < 0.0001f && diffR < 0.0001f)
-            {
-                _leftPlantedPos = targetLeft;
-                _rightPlantedPos = targetRight;
-                _isIdleSettled = true;
-                _settledBodyPos = transform.position;
-            }
-        }
-
-        _leftPlantedRot = Quaternion.Slerp(_leftPlantedRot, rotLeft, Time.deltaTime * _footAlignSpeed);
-        _rightPlantedRot = Quaternion.Slerp(_rightPlantedRot, rotRight, Time.deltaTime * _footAlignSpeed);
 
         WalkCycleNormalized = 0f;
     }
 
-    private void ProcessWalkingState()
+    private void ProcessWalkingState(float dt)
     {
-        _isIdleSettled = false;
+        StickNonSwingFeet(dt);
 
-        if (_activeSwingLeg != ActiveLeg.None)
+        if (HasActiveSwing)
         {
-            ProgressSwingStep();
+            ProgressSwingStep(dt);
             return;
         }
+
+        if (_stepCooldownTimer > 0f || _stepRetryTimer > 0f) return;
 
         Vector2 vel = GetVelocity();
         float vx = vel.x;
         float facingDir = _facingReference != null ? Mathf.Sign(_facingReference.lossyScale.x) : 1f;
 
-        float moveDir;
-        if (Mathf.Abs(vx) > _momentumStepSpeed)
-            moveDir = Mathf.Sign(vx);
-        else if (_movement != null && Mathf.Abs(_movement.PlayerRigidbody.linearVelocity.x) > 0.02f)
-            moveDir = Mathf.Sign(_movement.PlayerRigidbody.linearVelocity.x);
-        else
-            moveDir = facingDir;
+        // Arah langkah: intent input utama, fallback velocity, lalu facing.
+        float moveDir = _tickMoveInputDir;
+        if (Mathf.Abs(moveDir) < 0.01f)
+        {
+            if (Mathf.Abs(vx) > _momentumStepSpeed) moveDir = Mathf.Sign(vx);
+            else if (Mathf.Abs(vx) > 0.02f) moveDir = Mathf.Sign(vx);
+            else moveDir = facingDir;
+        }
 
         float slopeFactor = Mathf.Lerp(1f, 1f - _slopeStrideScale, GetAverageSlope() / Mathf.Max(1f, _maxSlopeAngle));
         float dynamicStride = (_baseStepDistance + (Mathf.Abs(vx) * _speedStrideMultiplier)) * slopeFactor;
-        
+
         // Sedikit perpendek langkah jika berjalan mundur
         if (moveDir != facingDir) dynamicStride *= 0.80f;
 
-        Vector3 idealLeft = CalculateIdealStancePos(true);
-        Vector3 idealRight = CalculateIdealStancePos(false);
+        float leadSpeed = Mathf.Clamp(Mathf.Abs(vx) * _stepPredictionLead, 0f, 0.12f);
+        float bodyX = transform.position.x;
+        float triggerDistance = dynamicStride * _stepTriggerRatio;
 
-        float leftDist = Mathf.Abs(_leftPlantedPos.x - idealLeft.x);
-        float rightDist = Mathf.Abs(_rightPlantedPos.x - idealRight.x);
+        bool leftCandidate = false;
+        bool rightCandidate = false;
+        float leftLag = 0f;
+        float rightLag = 0f;
 
-        // PERBAIKAN 3: Update Rearm dengan pengaman darurat anti-terkunci
-        UpdateStepRearm(leftDist, rightDist, dynamicStride);
-
-        // PERBAIKAN 4: Emergency Step jika kaki tertinggal terlalu jauh (mencegah kaki terseret/terangkat saat mundur)
-        float maxAllowedDrag = _maxLegReach * 0.85f;
-        if (Vector3.Distance(_leftPlantedPos, _leftHip.position) > maxAllowedDrag)
+        if (_leftFootState == FootState.Planted)
         {
-            _leftStepArmed = true;
-            if (TryTriggerStep(true, leftDist, moveDir, dynamicStride)) return;
-        }
-        if (Vector3.Distance(_rightPlantedPos, _rightHip.position) > maxAllowedDrag)
-        {
-            _rightStepArmed = true;
-            if (TryTriggerStep(false, rightDist, moveDir, dynamicStride)) return;
+            float sideOffset = _leftHome != null
+                ? _leftHome.position.x - bodyX
+                : -_stanceWidth * 0.5f;
+            float targetX = bodyX + sideOffset + moveDir * (dynamicStride + leadSpeed);
+            leftLag = (targetX - _leftPlantedPos.x) * moveDir;
+            leftCandidate = leftLag > triggerDistance;
         }
 
-        if (_stepCooldownTimer > 0f) return;
-
-        if (!_lastSteppedLeft)
+        if (_rightFootState == FootState.Planted)
         {
-            if (TryTriggerStep(true, leftDist, moveDir, dynamicStride)) return;
-            TryTriggerStep(false, rightDist, moveDir, dynamicStride);
+            float sideOffset = _rightHome != null
+                ? _rightHome.position.x - bodyX
+                : _stanceWidth * 0.5f;
+            float targetX = bodyX + sideOffset + moveDir * (dynamicStride + leadSpeed);
+            rightLag = (targetX - _rightPlantedPos.x) * moveDir;
+            rightCandidate = rightLag > triggerDistance;
+        }
+
+        if (!leftCandidate && !rightCandidate) return;
+
+        bool chooseLeft;
+        if (leftCandidate && rightCandidate)
+        {
+            // Tie-breaker: alternasi kaki, selain itu pilih lag terbesar (paling tertinggal).
+            if (Mathf.Abs(leftLag - rightLag) < 0.01f)
+                chooseLeft = !_lastSteppedLeft;
+            else
+                chooseLeft = leftLag > rightLag;
         }
         else
         {
-            if (TryTriggerStep(false, rightDist, moveDir, dynamicStride)) return;
-            TryTriggerStep(true, leftDist, moveDir, dynamicStride);
+            chooseLeft = leftCandidate;
         }
-    }
 
-    private void UpdateStepRearm(float leftDist, float rightDist, float stride)
-    {
-        float rearm = stride * _stepRearmRatio;
-
-        // Rearm normal saat kaki mendekat, ATAU rearm darurat saat kaki tertinggal jauh (mencegah deadlock mundur)
-        if (leftDist <= rearm || leftDist > stride * 0.95f) _leftStepArmed = true;
-        if (rightDist <= rearm || rightDist > stride * 0.95f) _rightStepArmed = true;
-    }
-
-    private bool TryTriggerStep(bool isLeft, float dist, float moveDir, float stride)
-    {
-        if (dist <= stride * _stepTriggerRatio) return false;
-
-        bool armed = isLeft ? _leftStepArmed : _rightStepArmed;
-        if (!armed) return false;
-
-        if (!TriggerStep(isLeft, moveDir, stride)) return false;
-
-        if (isLeft) _leftStepArmed = false;
-        else _rightStepArmed = false;
-        return true;
+        TriggerStep(chooseLeft, moveDir, dynamicStride);
     }
 
     private bool TriggerStep(bool isLeft, float moveDir, float stride)
@@ -582,14 +604,12 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         float leadSpeed = Mathf.Clamp(Mathf.Abs(vx) * _stepPredictionLead, 0f, 0.12f);
         float predictedX = bodyPos.x + sideOffset + (moveDir * (stride + leadSpeed));
 
-        Vector3 rayOrigin = new Vector3(predictedX, bodyPos.y + 1.2f, bodyPos.z);
-        RaycastHit2D hit = Physics2D.Raycast(rayOrigin, Vector2.down, _raycastDistance + 1.2f, _groundLayer);
-
+        Vector2 rayOrigin = new Vector2(predictedX, bodyPos.y + 1.2f);
         bool validTreadFound = false;
         Vector3 landingPos = Vector3.zero;
         Quaternion landingRot = Quaternion.identity;
 
-        if (hit.collider != null)
+        if (TryRaycastClosest(rayOrigin, Vector2.down, _raycastDistance + 1.2f, out RaycastHit2D hit))
         {
             float slopeAngle = Vector2.Angle(hit.normal, Vector2.up);
 
@@ -602,10 +622,10 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
             }
             else
             {
-                Vector3 probeOrigin = new Vector3(predictedX + (moveDir * _stairTreadProbeDistance), bodyPos.y + 1.5f, bodyPos.z);
-                RaycastHit2D hitTread = Physics2D.Raycast(probeOrigin, Vector2.down, _raycastDistance + 1.5f, _groundLayer);
-
-                if (hitTread.collider != null && Vector2.Angle(hitTread.normal, Vector2.up) <= _maxSlopeAngle)
+                // Stair handling: probe tread di balik riser.
+                Vector2 probeOrigin = new Vector2(predictedX + (moveDir * _stairTreadProbeDistance), bodyPos.y + 1.5f);
+                if (TryRaycastClosest(probeOrigin, Vector2.down, _raycastDistance + 1.5f, out RaycastHit2D hitTread) &&
+                    Vector2.Angle(hitTread.normal, Vector2.up) <= _maxSlopeAngle)
                 {
                     landingPos = (Vector3)hitTread.point + (Vector3)(hitTread.normal * _footYOffset);
                     landingPos.z = bodyPos.z;
@@ -630,6 +650,7 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
             _leftSwingStartRot = _leftPlantedRot;
             _leftSwingTarget = landingPos;
             _leftTargetRot = landingRot;
+            _leftFootState = FootState.Swing;
         }
         else
         {
@@ -637,54 +658,51 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
             _rightSwingStartRot = _rightPlantedRot;
             _rightSwingTarget = landingPos;
             _rightTargetRot = landingRot;
+            _rightFootState = FootState.Swing;
         }
 
-        _activeSwingLeg = isLeft ? ActiveLeg.Left : ActiveLeg.Right;
         _stepProgress = 0f;
         return true;
     }
 
-    private void ProgressSwingStep()
+    private void ProgressSwingStep(float dt)
     {
-        _stepProgress += Time.deltaTime * _stepSpeed;
+        if (!HasActiveSwing) return;
+
+        _stepProgress += dt * _stepSpeed;
         float t = Mathf.Clamp01(_stepProgress);
-        float smoothT = Mathf.SmoothStep(0f, 1f, t);
 
-        bool isLeft = _activeSwingLeg == ActiveLeg.Left;
-        float targetY = isLeft ? _leftSwingTarget.y : _rightSwingTarget.y;
-        float startY = isLeft ? _leftSwingStart.y : _rightSwingStart.y;
-        float elevationDelta = targetY - startY;
+        bool isLeft = _leftFootState == FootState.Swing;
+        Vector3 start = isLeft ? _leftSwingStart : _rightSwingStart;
+        Vector3 target = isLeft ? _leftSwingTarget : _rightSwingTarget;
+        Quaternion startRot = isLeft ? _leftSwingStartRot : _rightSwingStartRot;
+        Quaternion targetRot = isLeft ? _leftTargetRot : _rightTargetRot;
 
+        float elevationDelta = target.y - start.y;
         float currentStepHeight = _stepHeight;
-        float arcFactor;
-
         if (elevationDelta > 0.06f)
-        {
             currentStepHeight += Mathf.Clamp(elevationDelta * 0.5f, 0f, 0.22f);
-            arcFactor = Mathf.Sin(Mathf.Pow(t, 0.7f) * Mathf.PI);
-        }
-        else
-        {
-            arcFactor = Mathf.Sin(t * Mathf.PI);
-        }
+
+        // Quadratic Bezier: kontrol di tengah + 2*tinggi agar apex diagonal berada setinggi stepHeight.
+        float u = EaseOutCubic(t);
+        Vector3 mid = (start + target) * 0.5f;
+        Vector3 control = mid + Vector3.up * (currentStepHeight * 2f);
+        Vector3 pos = EvaluateQuadraticBezier(start, control, target, u);
 
         float facingDir = _facingReference != null ? Mathf.Sign(_facingReference.lossyScale.x) : 1f;
         float roll = Mathf.Sin(t * Mathf.PI) * _stepSwingRoll * facingDir;
+        Quaternion rot = Quaternion.Slerp(startRot, targetRot, u) * Quaternion.Euler(0f, 0f, roll);
 
         if (isLeft)
         {
-            Vector3 pos = Vector3.Lerp(_leftSwingStart, _leftSwingTarget, smoothT);
-            pos.y += arcFactor * currentStepHeight;
             _leftPlantedPos = pos;
-            _leftPlantedRot = Quaternion.Slerp(_leftSwingStartRot, _leftTargetRot, smoothT) * Quaternion.Euler(0f, 0f, roll);
+            _leftPlantedRot = rot;
             WalkCycleNormalized = t * 0.5f;
         }
         else
         {
-            Vector3 pos = Vector3.Lerp(_rightSwingStart, _rightSwingTarget, smoothT);
-            pos.y += arcFactor * currentStepHeight;
             _rightPlantedPos = pos;
-            _rightPlantedRot = Quaternion.Slerp(_rightSwingStartRot, _rightTargetRot, smoothT) * Quaternion.Euler(0f, 0f, roll);
+            _rightPlantedRot = rot;
             WalkCycleNormalized = 0.5f + (t * 0.5f);
         }
 
@@ -695,12 +713,14 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
                 _leftPlantedPos = _leftSwingTarget;
                 _leftPlantedRot = _leftTargetRot;
                 _lastSteppedLeft = true;
+                _leftFootState = FootState.Planted;
             }
             else
             {
                 _rightPlantedPos = _rightSwingTarget;
                 _rightPlantedRot = _rightTargetRot;
                 _lastSteppedLeft = false;
+                _rightFootState = FootState.Planted;
             }
 
             Vector3 landedPos = isLeft ? _leftPlantedPos : _rightPlantedPos;
@@ -708,16 +728,27 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
                 OnFootstep?.Invoke(isLeft ? FootSide.Left : FootSide.Right, landedPos);
 
             _stepCooldownTimer = _stepCooldown;
-            _activeSwingLeg = ActiveLeg.None;
             _stepProgress = 0f;
         }
     }
 
-    private void ProcessAirborneState()
+    private static float EaseOutCubic(float t)
     {
-        _activeSwingLeg = ActiveLeg.None;
+        float oneMinusT = 1f - t;
+        return 1f - (oneMinusT * oneMinusT * oneMinusT);
+    }
+
+    private static Vector3 EvaluateQuadraticBezier(Vector3 a, Vector3 b, Vector3 c, float t)
+    {
+        float oneMinusT = 1f - t;
+        return (oneMinusT * oneMinusT) * a
+             + (2f * oneMinusT * t) * b
+             + (t * t) * c;
+    }
+
+    private void ProcessAirborneState(float dt)
+    {
         _stepProgress = 0f;
-        _isIdleSettled = false;
 
         Vector3 targetLeft = _leftHome != null ? _leftHome.position : transform.position;
         Vector3 targetRight = _rightHome != null ? _rightHome.position : transform.position;
@@ -730,25 +761,122 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
             targetRight.y -= legDrop;
         }
 
-        _leftPlantedPos = Vector3.Lerp(_leftPlantedPos, targetLeft, Time.deltaTime * 12f);
-        _rightPlantedPos = Vector3.Lerp(_rightPlantedPos, targetRight, Time.deltaTime * 12f);
+        _leftPlantedPos = Vector3.Lerp(_leftPlantedPos, targetLeft, dt * 12f);
+        _rightPlantedPos = Vector3.Lerp(_rightPlantedPos, targetRight, dt * 12f);
 
-        _leftPlantedRot = Quaternion.Slerp(_leftPlantedRot, Quaternion.identity, Time.deltaTime * 10f);
-        _rightPlantedRot = Quaternion.Slerp(_rightPlantedRot, Quaternion.identity, Time.deltaTime * 10f);
+        _leftPlantedRot = Quaternion.Slerp(_leftPlantedRot, Quaternion.identity, dt * 10f);
+        _rightPlantedRot = Quaternion.Slerp(_rightPlantedRot, Quaternion.identity, dt * 10f);
 
         WalkCycleNormalized = 0f;
     }
 
-    private void ProcessLandingState()
+    private void ProcessLandingState(float dt)
     {
         SnapFootToGround(true, out Vector3 targetLeft, out Quaternion rotLeft);
         SnapFootToGround(false, out Vector3 targetRight, out Quaternion rotRight);
 
-        _leftPlantedPos = Vector3.MoveTowards(_leftPlantedPos, targetLeft, _landingDampSpeed * Time.deltaTime);
-        _rightPlantedPos = Vector3.MoveTowards(_rightPlantedPos, targetRight, _landingDampSpeed * Time.deltaTime);
+        _leftPlantedPos = Vector3.MoveTowards(_leftPlantedPos, targetLeft, _landingDampSpeed * dt);
+        _rightPlantedPos = Vector3.MoveTowards(_rightPlantedPos, targetRight, _landingDampSpeed * dt);
 
-        _leftPlantedRot = Quaternion.Slerp(_leftPlantedRot, rotLeft, Time.deltaTime * 20f);
-        _rightPlantedRot = Quaternion.Slerp(_rightPlantedRot, rotRight, Time.deltaTime * 20f);
+        _leftPlantedRot = Quaternion.Slerp(_leftPlantedRot, rotLeft, dt * 20f);
+        _rightPlantedRot = Quaternion.Slerp(_rightPlantedRot, rotRight, dt * 20f);
+    }
+
+    // Planted foot sticking: kunci X world, proyeksi Y/rotasi ke ground di X tersebut (Plan 8.3).
+    private void StickNonSwingFeet(float dt)
+    {
+        if (_leftFootState != FootState.Swing)
+            UpdatePlantedFoot(true, dt);
+        if (_rightFootState != FootState.Swing)
+            UpdatePlantedFoot(false, dt);
+    }
+
+    private void UpdatePlantedFoot(bool isLeft, float dt)
+    {
+        FootState state = isLeft ? _leftFootState : _rightFootState;
+        if (state == FootState.Swing) return;
+
+        Vector3 pos = isLeft ? _leftPlantedPos : _rightPlantedPos;
+        Quaternion rot = isLeft ? _leftPlantedRot : _rightPlantedRot;
+        Transform home = isLeft ? _leftHome : _rightHome;
+        Transform hip = isLeft ? _leftHip : _rightHip;
+        FootGroundSample homeSample = isLeft ? _leftSample : _rightSample;
+
+        if (state == FootState.Planted)
+        {
+            float originY = Mathf.Max(transform.position.y, pos.y);
+            FootGroundSample stickSample = SampleGroundAtX(pos.x, originY, pos.z);
+
+            bool release = !stickSample.valid;
+            if (!release && Mathf.Abs(stickSample.point.y - pos.y) > _maxPlantedSnapY)
+                release = true;
+            if (!release && hip != null &&
+                Vector3.Distance(stickSample.point, hip.position) > _maxLegReach * _plantedReleaseReachMargin)
+                release = true;
+
+            if (!release)
+            {
+                // Stick: X terkunci, Y/rotasi mengikuti kontur ground.
+                pos = new Vector3(pos.x, stickSample.point.y, pos.z);
+                rot = Quaternion.Slerp(rot, stickSample.rotation, Mathf.Clamp01(_footAlignSpeed * dt));
+
+                if (isLeft)
+                {
+                    _leftPlantedPos = pos;
+                    _leftPlantedRot = rot;
+                }
+                else
+                {
+                    _rightPlantedPos = pos;
+                    _rightPlantedRot = rot;
+                }
+                return;
+            }
+
+            state = FootState.NeedsReplant;
+        }
+
+        // NeedsReplant: replant ke ground valid terdekat (home sample) atau fallback ke home,
+        // dan jangan dihitung sebagai support valid sampai ground valid ditemukan.
+        Vector3 targetPos;
+        Quaternion targetRot;
+        bool hasGroundTarget;
+
+        if (homeSample.valid)
+        {
+            targetPos = ClampHyperextensionSmart(homeSample.point, hip);
+            targetRot = homeSample.rotation;
+            hasGroundTarget = true;
+        }
+        else
+        {
+            targetPos = home != null ? home.position : transform.position;
+            targetRot = Quaternion.identity;
+            hasGroundTarget = false;
+        }
+
+        pos = Vector3.MoveTowards(pos, targetPos, Mathf.Max(0f, _replantBlendSpeed) * dt);
+        rot = Quaternion.Slerp(rot, targetRot, Mathf.Clamp01(_footAlignSpeed * dt));
+
+        if (hasGroundTarget && (pos - targetPos).sqrMagnitude <= 0.0004f)
+        {
+            pos = targetPos;
+            rot = targetRot;
+            state = FootState.Planted;
+        }
+
+        if (isLeft)
+        {
+            _leftPlantedPos = pos;
+            _leftPlantedRot = rot;
+            _leftFootState = state;
+        }
+        else
+        {
+            _rightPlantedPos = pos;
+            _rightPlantedRot = rot;
+            _rightFootState = state;
+        }
     }
 
     private Vector3 CalculateIdealStancePos(bool isLeft)
@@ -810,10 +938,9 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
         Vector3 clampedDir = hipToTarget / dist;
         float clampedX = hip.position.x + (clampedDir.x * allowedReach);
 
-        Vector3 reRayOrigin = new Vector3(clampedX, hip.position.y + 0.5f, targetPos.z);
-        RaycastHit2D reHit = Physics2D.Raycast(reRayOrigin, Vector2.down, _raycastDistance + 1f, _groundLayer);
-
-        if (reHit.collider != null && Vector2.Angle(reHit.normal, Vector2.up) <= _maxSlopeAngle)
+        Vector2 reRayOrigin = new Vector2(clampedX, hip.position.y + 0.5f);
+        if (TryRaycastClosest(reRayOrigin, Vector2.down, _raycastDistance + 1f, out RaycastHit2D reHit) &&
+            Vector2.Angle(reHit.normal, Vector2.up) <= _maxSlopeAngle)
         {
             Vector3 rePoint = (Vector3)reHit.point + (Vector3)(reHit.normal * _footYOffset);
             Vector3 reValidatedPos = new Vector3(clampedX, rePoint.y, targetPos.z);
@@ -844,10 +971,10 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     {
         if (!Application.isPlaying || !_drawDebugGizmos) return;
 
-        Gizmos.color = (_activeSwingLeg == ActiveLeg.Left) ? Color.magenta : Color.cyan;
+        Gizmos.color = (_leftFootState == FootState.Swing) ? Color.magenta : Color.cyan;
         Gizmos.DrawWireSphere(_leftPlantedPos, 0.06f);
 
-        Gizmos.color = (_activeSwingLeg == ActiveLeg.Right) ? Color.magenta : Color.yellow;
+        Gizmos.color = (_rightFootState == FootState.Swing) ? Color.magenta : Color.yellow;
         Gizmos.DrawWireSphere(_rightPlantedPos, 0.06f);
 
         Gizmos.color = _leftSample.valid ? Color.green : Color.red;

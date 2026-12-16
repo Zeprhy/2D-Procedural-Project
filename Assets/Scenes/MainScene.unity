@@ -3729,6 +3729,62 @@ PrefabInstance:
       propertyPath: m_LocalEulerAnglesHint.z
       value: 0
       objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _stepSpeed
+      value: 8
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _stepCooldown
+      value: 0.08
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _stepRearmRatio
+      value: 0.4
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _maxPlantedSnapY
+      value: 0.2
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _baseStepDistance
+      value: 0.38
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _landingDampSpeed
+      value: 18
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _stepTriggerRatio
+      value: 0.7
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _momentumStepSpeed
+      value: 0.4
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _replantBlendSpeed
+      value: 12
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _stepPredictionLead
+      value: 0.04
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _groundGraceDuration
+      value: 0.1
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _landingContactTolerance
+      value: 0.06
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _airborneVelocityThreshold
+      value: 3.8
+      objectReference: {fileID: 0}
+    - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
+      propertyPath: _plantedReleaseReachMargin
+      value: 0.8
+      objectReference: {fileID: 0}
     - target: {fileID: 4382065221424149427, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalRotation.w
       value: 0.992831
