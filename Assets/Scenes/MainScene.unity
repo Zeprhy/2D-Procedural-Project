@@ -3783,7 +3783,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 4039438377914621891, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: _plantedReleaseReachMargin
-      value: 0.8
+      value: 0.92
       objectReference: {fileID: 0}
     - target: {fileID: 4382065221424149427, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalRotation.w
