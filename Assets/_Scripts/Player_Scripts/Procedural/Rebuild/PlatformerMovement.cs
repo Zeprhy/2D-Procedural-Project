@@ -71,36 +71,70 @@ public class PlatformerMovement : MonoBehaviour
     private float _groundGraceTimer;
     private float _climbRemaining;
 
+    // Input cache (Update -> FixedUpdate) agar tidak frame-drop / inkonsisten.
+    private bool _jumpHeld;
+    private bool _jumpPressed;
+
+    // Ground contact snapshot (fisika). Dibaca consumer sebagai state tick fisika terakhir.
+    private Vector2 _groundNormal = Vector2.up;
+    private float _groundSlopeAngle;
+    private bool _isOnWalkableSlope;
+    private bool _hasGroundContact;
+
+    // Pre-allocated physics query buffers (NonAlloc / konsistensi).
+    private ContactFilter2D _groundContactFilter;
+    private readonly Collider2D[] _groundOverlapHits = new Collider2D[6];
+    private readonly RaycastHit2D[] _groundRayHits = new RaycastHit2D[6];
+    private readonly RaycastHit2D[] _stairRayHits = new RaycastHit2D[4];
+
     private void Start()
     {
         if (_rigidbody == null) _rigidbody = GetComponent<Rigidbody2D>();
         _rigidbody.freezeRotation = true;
+        ConfigureGroundFilter();
         UpdateGroundedState();
     }
 
     private void Update()
     {
-        if (Freeze) return;
-        // _isGrounded sudah dihitung di FixedUpdate (dan sekali di Start),
-        // sehingga jump tetap memakai status ground terbaru tanpa query di frame.
-        if (Input.GetButtonDown("Jump") && _isGrounded)
-            _rigidbody.linearVelocity = new Vector2(_rigidbody.linearVelocity.x, _jumpForce);
+        // Cache input di Update (Plan 8.1/8.2): eksekusi di FixedUpdate.
+        _jumpHeld = Input.GetButton("Jump");
+        if (Freeze)
+        {
+            _jumpPressed = false;
+            return;
+        }
+
+        if (Input.GetButtonDown("Jump"))
+            _jumpPressed = true;
     }
 
     private void FixedUpdate()
     {
-        if (Freeze) return;
+        if (Freeze)
+        {
+            _jumpPressed = false;
+            return;
+        }
 
         float dt = Time.fixedDeltaTime;
+        Vector2 velocity = _rigidbody.linearVelocity;
+
+        // 1) Input cache (jump press/hold) dikonsumsi di FixedUpdate.
+        bool jumpHeld = _jumpHeld;
+        bool jumpPressed = _jumpPressed;
+        _jumpPressed = false;
+
+        // 2) Horizontal movement (accel/decel/reversal + recoil) - perilaku existing dipertahankan.
         _recoilVelocityX = Mathf.MoveTowards(_recoilVelocityX, 0f, _recoilDecayRate * dt);
 
         float speedMultiplier = _isClimbing ? 0.6f : 1.0f;
-        float targetSpeed = _playerInput.InputX * (_speed * speedMultiplier);
-        float speedDiff = targetSpeed - _rigidbody.linearVelocity.x;
+        float targetSpeed = _playerInput != null ? _playerInput.InputX * (_speed * speedMultiplier) : 0f;
+        float speedDiff = targetSpeed - velocity.x;
 
         bool reversing = Mathf.Abs(targetSpeed) > 0.01f
-            && Mathf.Abs(_rigidbody.linearVelocity.x) > 0.01f
-            && Mathf.Sign(targetSpeed) != Mathf.Sign(_rigidbody.linearVelocity.x);
+            && Mathf.Abs(velocity.x) > 0.01f
+            && Mathf.Sign(targetSpeed) != Mathf.Sign(velocity.x);
 
         float accelRate;
         if (Mathf.Abs(targetSpeed) <= 0.01f) accelRate = _deceleration;
@@ -108,31 +142,81 @@ public class PlatformerMovement : MonoBehaviour
         else accelRate = _acceleration;
 
         float movement = speedDiff * accelRate * dt;
-        float finalVelX = _rigidbody.linearVelocity.x + movement + _recoilVelocityX;
-        _rigidbody.linearVelocity = new Vector2(finalVelX, _rigidbody.linearVelocity.y);
+        float finalVelX = velocity.x + movement + _recoilVelocityX;
+        velocity = new Vector2(finalVelX, velocity.y);
 
-        if (IsMoving && _isGrounded)
-            HandleStepClimb();
+        // 3) Ground contact snapshot sebelum resolve climb/slope (konsisten dengan Rigidbody).
+        UpdateGroundedState();
+        bool groundedForControl = _isGrounded;
+
+        // 4) Stair climb punya prioritas (Plan 8.2): resolve sebelum slope projection.
+        if (IsMoving && groundedForControl)
+            HandleStepClimb(velocity);
         else
             CancelStepClimb();
 
-        if (_rigidbody.linearVelocity.y < 0)
+        ApplyStepClimb(ref velocity);
+
+        // 5) Jump (tidak boleh dioverride slope projection). Hanya konsumsi press yang valid.
+        bool didJump = false;
+        if (jumpPressed && groundedForControl && !_isClimbing)
         {
-            _rigidbody.linearVelocity += Vector2.up * (Physics2D.gravity.y * (_fallMultiplier - 1) * dt);
-        }
-        else if (_rigidbody.linearVelocity.y > 0 && !Input.GetButton("Jump"))
-        {
-            _rigidbody.linearVelocity += Vector2.up * (Physics2D.gravity.y * (_lowJumpMultiplier - 1) * dt);
+            velocity = new Vector2(velocity.x, _jumpForce);
+            didJump = true;
+            _isGrounded = false;
+            _hasGroundContact = false;
+            _isOnWalkableSlope = false;
+            _groundGraceTimer = 0f;
         }
 
-        ApplyStepClimb();
+        // 6) Slope tangent projection (hanya walkable slope, bukan climb, bukan jump tick, bukan airborne).
+        bool canProjectOnSlope = !didJump
+                                 && !_isClimbing
+                                 && groundedForControl
+                                 && _isOnWalkableSlope
+                                 && !IsEffectivelyAirborneForProjection(velocity);
 
-        // Ground check dihitung setelah semua perubahan fisik-step agar posisi query
-        // konsisten dengan Rigidbody2D dan tidak terpengaruh interpolasi Transform.
+        if (canProjectOnSlope)
+        {
+            Vector2 tangent = GetOrientedSlopeTangent(targetSpeed, velocity.x);
+            float signedSpeed = Vector2.Dot(velocity, tangent);
+            velocity = tangent * signedSpeed;
+
+            // Hindari "nempel" turun saat grounded di slope tanpa input vertikal negatif.
+            if (velocity.y < 0f && Mathf.Abs(targetSpeed) <= 0.01f)
+                velocity.y = 0f;
+        }
+        else
+        {
+            // 7) Gravity/fall-low-jump hanya saat airborne / tidak diproyeksikan ke slope.
+            if (velocity.y < 0f)
+            {
+                velocity += Vector2.up * (Physics2D.gravity.y * (_fallMultiplier - 1) * dt);
+            }
+            else if (velocity.y > 0f && !jumpHeld)
+            {
+                velocity += Vector2.up * (Physics2D.gravity.y * (_lowJumpMultiplier - 1) * dt);
+            }
+        }
+
+        // 8) Apply velocity final sekali per tick.
+        _rigidbody.linearVelocity = velocity;
+
+        // Refresh snapshot kontak setelah resolve (tetap koheren untuk consumer frame berikutnya).
         UpdateGroundedState();
     }
 
     public void ApplyMicroRecoil(float recoilForce, float hitDirectionX) => _recoilVelocityX = -hitDirectionX * recoilForce;
+
+    private void ConfigureGroundFilter()
+    {
+        _groundContactFilter = new ContactFilter2D
+        {
+            useLayerMask = true,
+            useTriggers = false
+        };
+        _groundContactFilter.SetLayerMask(_groundLayer);
+    }
 
     private void UpdateGroundedState()
     {
@@ -148,8 +232,49 @@ public class PlatformerMovement : MonoBehaviour
             checkPoint = bodyPos + (Vector2)(_groundCheckPoint.position - transform.position);
         }
 
-        bool detected = hasCheckPoint &&
-                        Physics2D.OverlapCircle(checkPoint, _groundCheckRadius, _groundLayer);
+        bool detected = false;
+        bool hasGroundNormal = false;
+        Vector2 groundNormal = Vector2.up;
+
+        if (hasCheckPoint)
+        {
+            int overlapCount = Physics2D.OverlapCircle(checkPoint, _groundCheckRadius, _groundContactFilter, _groundOverlapHits);
+            detected = overlapCount > 0;
+
+            // Probe normal (raycast pendek ke bawah) untuk slope projection / snapshot kontak.
+            Vector2 rayOrigin = checkPoint + Vector2.up * 0.15f;
+            float rayDistance = _groundCheckRadius + 0.35f;
+            int hitCount = Physics2D.Raycast(rayOrigin, Vector2.down, _groundContactFilter, _groundRayHits, rayDistance);
+            float bestDistance = float.PositiveInfinity;
+
+            for (int i = 0; i < hitCount; i++)
+            {
+                RaycastHit2D hit = _groundRayHits[i];
+                if (hit.collider == null) continue;
+                if (hit.distance < bestDistance)
+                {
+                    bestDistance = hit.distance;
+                    groundNormal = hit.normal;
+                    hasGroundNormal = true;
+                }
+            }
+
+            // Fallback: overlap mendeteksi kontak tapi raycast miss (tepi/geometry aneh).
+            if (!hasGroundNormal && detected)
+            {
+                groundNormal = Vector2.up;
+                hasGroundNormal = true;
+            }
+        }
+
+        _hasGroundContact = detected;
+        if (hasGroundNormal)
+            _groundNormal = groundNormal;
+        else if (!detected)
+            _groundNormal = Vector2.up;
+
+        _groundSlopeAngle = hasGroundNormal ? Vector2.Angle(_groundNormal, Vector2.up) : 0f;
+        _isOnWalkableSlope = hasGroundNormal && _groundSlopeAngle <= _maxSlopeAngle && _groundSlopeAngle > 0.01f;
 
         if (detected || _isClimbing)
         {
@@ -168,29 +293,39 @@ public class PlatformerMovement : MonoBehaviour
 
         _groundGraceTimer += Time.fixedDeltaTime;
         if (_groundGraceTimer >= _groundGraceTime)
+        {
             _isGrounded = false;
+            _isOnWalkableSlope = false;
+        }
     }
 
-    private void HandleStepClimb()
+    private void HandleStepClimb(Vector2 currentVelocity)
     {
         // Climb yang sedang berjalan diselesaikan oleh ApplyStepClimb.
         if (_isClimbing) return;
 
-        if (_groundCheckPoint == null) return;
+        if (_groundCheckPoint == null || _rigidbody == null) return;
 
-        float direction = Mathf.Sign(_playerInput.InputX);
+        float direction = _playerInput != null ? _playerInput.InputX : 0f;
         if (Mathf.Abs(direction) < 0.01f)
         {
             CancelStepClimb();
             return;
         }
+        direction = Mathf.Sign(direction);
 
-        Vector2 originLower = new Vector2(transform.position.x + (direction * 0.15f), _groundCheckPoint.position.y + 0.08f);
-        Vector2 originUpper = new Vector2(transform.position.x + (direction * 0.15f), _groundCheckPoint.position.y + _stepHeight);
-        RaycastHit2D hitLower = Physics2D.Raycast(originLower, Vector2.right * direction, _stepSearchDist, _groundLayer);
-        RaycastHit2D hitUpper = Physics2D.Raycast(originUpper, Vector2.right * direction, _stepSearchDist, _groundLayer);
+        Vector2 bodyPos = _rigidbody.position;
+        Vector2 groundCheckOffset = (Vector2)(_groundCheckPoint.position - transform.position);
+        Vector2 groundCheckPos = bodyPos + groundCheckOffset;
 
-        if (hitLower.collider == null || hitUpper.collider != null)
+        Vector2 originLower = new Vector2(bodyPos.x + (direction * 0.15f), groundCheckPos.y + 0.08f);
+        Vector2 originUpper = new Vector2(bodyPos.x + (direction * 0.15f), groundCheckPos.y + _stepHeight);
+        Vector2 dir = Vector2.right * direction;
+
+        bool hitLowerFound = TryGetClosestRayHit(originLower, dir, _stepSearchDist, out RaycastHit2D hitLower);
+        bool hitUpperFound = TryGetClosestRayHit(originUpper, dir, _stepSearchDist, out RaycastHit2D hitUpper);
+
+        if (!hitLowerFound || hitUpperFound)
         {
             CancelStepClimb();
             return;
@@ -206,31 +341,40 @@ public class PlatformerMovement : MonoBehaviour
         // Cari tinggi tread di balik riser agar badan naik tepat setinggi anak tangga.
         float probeX = hitLower.point.x + direction * _treadProbeForward;
         Vector2 treadOrigin = new Vector2(probeX, hitLower.point.y + _stepHeight + 0.1f);
-        RaycastHit2D treadHit = Physics2D.Raycast(treadOrigin, Vector2.down, _stepHeight + 0.4f, _groundLayer);
+        bool treadFound = TryGetClosestRayHit(treadOrigin, Vector2.down, _stepHeight + 0.4f, out RaycastHit2D treadHit);
 
-        float treadY = treadHit.collider != null && treadHit.normal.y > 0.5f
+        float treadY = treadFound && treadHit.normal.y > 0.5f
             ? treadHit.point.y
-            : _groundCheckPoint.position.y + 0.1f;
+            : groundCheckPos.y + 0.1f;
 
-        float rise = treadY - _groundCheckPoint.position.y;
+        float rise = treadY - groundCheckPos.y;
         _climbRemaining = Mathf.Max(0f, rise + 0.02f);
         _isClimbing = _climbRemaining > 0.01f;
+
+        // Hindari memicu climb saat sedang airborne naik cepat (jump context).
+        if (_isClimbing && currentVelocity.y > 0.1f && !_hasGroundContact)
+            CancelStepClimb();
     }
 
-    private void ApplyStepClimb()
+    private void ApplyStepClimb(ref Vector2 velocity)
     {
         if (!_isClimbing) return;
 
         float climbStep = _stepClimbSpeed * Time.fixedDeltaTime;
         _climbRemaining -= climbStep;
 
-        float climbVel = Mathf.Max(_rigidbody.linearVelocity.y, _stepClimbSpeed);
-        _rigidbody.linearVelocity = new Vector2(_rigidbody.linearVelocity.x, climbVel);
+        float climbVel = Mathf.Max(velocity.y, _stepClimbSpeed);
+        velocity = new Vector2(velocity.x, climbVel);
 
         if (_climbRemaining <= 0f)
         {
             _isClimbing = false;
-            _rigidbody.linearVelocity = new Vector2(_rigidbody.linearVelocity.x, 0f);
+            _climbRemaining = 0f;
+
+            // Transisi climb selesai: jangan hard-set Y ke 0 saat tidak stabil.
+            // Jika kontak ground terdeteksi, cukup cegah sisa dorong naik.
+            if (_hasGroundContact || _isGrounded)
+                velocity.y = Mathf.Min(velocity.y, 0f);
         }
     }
 
@@ -238,6 +382,53 @@ public class PlatformerMovement : MonoBehaviour
     {
         _isClimbing = false;
         _climbRemaining = 0f;
+    }
+
+    private bool TryGetClosestRayHit(Vector2 origin, Vector2 direction, float distance, out RaycastHit2D closestHit)
+    {
+        int hitCount = Physics2D.Raycast(origin, direction, _groundContactFilter, _stairRayHits, distance);
+        float bestDistance = float.PositiveInfinity;
+        closestHit = default;
+        bool found = false;
+
+        for (int i = 0; i < hitCount; i++)
+        {
+            RaycastHit2D hit = _stairRayHits[i];
+            if (hit.collider == null) continue;
+            if (hit.distance < bestDistance)
+            {
+                bestDistance = hit.distance;
+                closestHit = hit;
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    private Vector2 GetOrientedSlopeTangent(float targetSpeed, float currentVelX)
+    {
+        Vector2 tangent = new Vector2(_groundNormal.y, -_groundNormal.x);
+        if (tangent.sqrMagnitude < 0.0001f)
+            return Vector2.right;
+
+        tangent.Normalize();
+
+        float desiredDir = 0f;
+        if (Mathf.Abs(targetSpeed) > 0.01f) desiredDir = Mathf.Sign(targetSpeed);
+        else if (Mathf.Abs(currentVelX) > 0.01f) desiredDir = Mathf.Sign(currentVelX);
+
+        if (Mathf.Abs(desiredDir) > 0.01f && Vector2.Dot(tangent, new Vector2(desiredDir, 0f)) < 0f)
+            tangent = -tangent;
+
+        return tangent;
+    }
+
+    private bool IsEffectivelyAirborneForProjection(Vector2 velocity)
+    {
+        if (!_hasGroundContact && !_isGrounded) return true;
+        if (velocity.y > 0.1f && !_hasGroundContact) return true;
+        return false;
     }
 
     private void OnDrawGizmosSelected()
