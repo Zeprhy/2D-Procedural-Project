@@ -101,7 +101,6 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     public bool HasFootGroundSupport => (_leftSample.valid || _rightSample.valid ||
                                           _leftFootState == FootState.Planted || _rightFootState == FootState.Planted) &&
                                         _tickVelocity.y >= -_airborneVelocityThreshold;
-
     private Vector3 _leftPlantedPos;
     private Vector3 _rightPlantedPos;
     private Quaternion _leftPlantedRot = Quaternion.identity;
@@ -156,6 +155,11 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     private bool _warnedAboutReach;
     private bool _warnedAboutMargin;
 
+    public float MaxLegReach => _maxLegReach;
+
+    public bool IsLeftFootPlanted => _leftFootState == FootState.Planted;
+    public bool IsRightFootPlanted => _rightFootState == FootState.Planted;
+
     public Vector3 LeftFootPosition => _leftTarget != null ? _leftTarget.position : _leftPlantedPos;
     public Vector3 RightFootPosition => _rightTarget != null ? _rightTarget.position : _rightPlantedPos;
 
@@ -208,6 +212,14 @@ public class ProceduralBipedLeg2DRebuild : MonoBehaviour
     {
         if (!_isInitialized) return;
         ApplyTargetTransforms();
+
+        // TEMP DIAGNOSTIC ORDER — HAPUS SETELAH VERIFIKASI
+        if (Time.frameCount <= 3)
+        {
+            Debug.Log($"[LegLate TEMP] frame={Time.frameCount} " +
+                    $"LTargetY={(_leftTarget != null ? _leftTarget.position.y : float.NaN):F4} " +
+                    $"RTargetY={(_rightTarget != null ? _rightTarget.position.y : float.NaN):F4}");
+        }
     }
 
     #region Safe Movement Queries

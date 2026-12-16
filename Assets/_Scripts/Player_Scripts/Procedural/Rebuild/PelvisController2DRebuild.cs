@@ -1,6 +1,7 @@
 using UnityEngine;
 
 [DisallowMultipleComponent]
+[DefaultExecutionOrder(100)] // Fase C: Pelvis LateUpdate harus setelah Leg LateUpdate (order 50)
 public class PelvisController2DRebuild : MonoBehaviour
 {
     [Header("Referensi Karakter & Input")]
@@ -67,6 +68,7 @@ public class PelvisController2DRebuild : MonoBehaviour
     private Quaternion _initialLocalRotation;
     private Vector3 _positionVelocity;
 
+    private float _captureGroundedStableTimer;
     private float _currentLandingDip;
     private float _currentTotalTilt;
     private float _lastVelocityX;
@@ -82,6 +84,9 @@ public class PelvisController2DRebuild : MonoBehaviour
     private float _bobSmoothed;
     private float _breathSmoothed;
     private float _slopeTilt;
+
+    private float _pelvisOffsetAboveSupport;
+    private bool _capturedOffset;
 
     private void Awake()
     {
@@ -170,11 +175,47 @@ public class PelvisController2DRebuild : MonoBehaviour
         }
     }
 
+    private bool TryGetSupportWorldY(out float supportWorldY)
+    {
+        if (_legController == null)
+        {
+            supportWorldY = 0f;
+            return false;
+        }
+
+        bool leftPlanted = _legController.IsLeftFootPlanted;
+        bool rightPlanted = _legController.IsRightFootPlanted;
+
+        if (leftPlanted && rightPlanted)
+        {
+            supportWorldY = (_legController.LeftFootPosition.y + _legController.RightFootPosition.y) * 0.5f;
+            return true;
+        }
+        if (leftPlanted)
+        {
+            supportWorldY = _legController.LeftFootPosition.y;
+            return true;
+        }
+        if (rightPlanted)
+        {
+            supportWorldY = _legController.RightFootPosition.y;
+            return true;
+        }
+
+        supportWorldY = 0f;
+        return false;
+    }
+
     private void UpdatePelvisPosition()
     {
         float dt = Time.deltaTime;
         Vector2 vel = GetVelocity();
         bool grounded = GetIsGrounded();
+
+        if (grounded)
+            _captureGroundedStableTimer += dt;
+        else    
+            _captureGroundedStableTimer = 0;
 
         bool walking = grounded && (Mathf.Abs(vel.x) > 0.12f || (_movement != null && _movement.IsMoving));
 
@@ -195,7 +236,42 @@ public class PelvisController2DRebuild : MonoBehaviour
             _currentLandingDip = Mathf.MoveTowards(_currentLandingDip, 0f, recoveryRate);
         }
 
-        float targetLocalY = _initialLocalPosition.y + _bobSmoothed + _breathSmoothed - _currentLandingDip;
+        float additiveY = _bobSmoothed + _breathSmoothed - _currentLandingDip;
+        bool hasSupport = TryGetSupportWorldY(out float supportWorldY);
+        if (hasSupport && !_capturedOffset)
+        {
+            bool physicalGrounded = GetIsGrounded();
+            bool stableGrounded = physicalGrounded && _captureGroundedStableTimer >= _groundStableTime;
+            bool legNotAirborne = _legController == null ||
+                                (_legController.CurrentState != ProceduralBipedLeg2DRebuild.LocomotionState.Airborne &&
+                                _legController.CurrentState != ProceduralBipedLeg2DRebuild.LocomotionState.Landing);
+
+            float legReachLimit = _legController != null ? _legController.MaxLegReach : 1.15f;
+            float maxSupportDistance = Mathf.Max(0.1f, legReachLimit * 1.35f);
+            float supportDistance = Mathf.Abs(transform.position.y - supportWorldY);
+            bool distanceReasonable = supportDistance <= maxSupportDistance;
+
+            if (stableGrounded && legNotAirborne && distanceReasonable)
+            {
+                _pelvisOffsetAboveSupport = transform.position.y - supportWorldY;
+                _capturedOffset = true;
+            }
+        }
+
+        float targetLocalY;
+        if (_capturedOffset && hasSupport)
+        {
+            Transform parent = transform.parent;
+            float parentWorldY = parent != null ? parent.position.y : 0f;
+            float targetWorldY = supportWorldY + _pelvisOffsetAboveSupport + additiveY;
+            targetLocalY = targetWorldY - parentWorldY;
+        }
+        else
+        {
+            // Fallback top-down sebelum capture valid atau saat support tidak valid (termasuk airborne)
+            targetLocalY = _initialLocalPosition.y + additiveY;
+        }
+
         Vector3 targetPos = new Vector3(_initialLocalPosition.x, targetLocalY, _initialLocalPosition.z);
 
         transform.localPosition = Vector3.SmoothDamp(
