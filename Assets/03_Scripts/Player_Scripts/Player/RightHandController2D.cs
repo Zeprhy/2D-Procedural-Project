@@ -4,6 +4,7 @@ using UnityEngine;
 /// Right hand controller - handles input, weapon binding, and delegates procedural animation to ProceduralArm2DRebuild.
 /// </summary>
 [DisallowMultipleComponent]
+[DefaultExecutionOrder(110)]
 public class RightHandController2D : MonoBehaviour
 {
     #region Inspector References
@@ -47,11 +48,7 @@ public class RightHandController2D : MonoBehaviour
         _proceduralArm.SetAimTarget(_aimTracker.MouseWorldPosition, _aimTracker.IsAimingRight);
 
         GunLogic gun = _equippedWeapon as GunLogic;
-
-        // Process trigger input (tembakan terjadi di sini)
         ProcessRightTriggerInput();
-
-        // Konsumsi impulse recoil satu kali per tembakan, bukan mengirim CurrentAimRecoil setiap frame.
         if (gun != null)
         {
             float recoilImpulse = gun.ConsumeArmRecoilImpulse();

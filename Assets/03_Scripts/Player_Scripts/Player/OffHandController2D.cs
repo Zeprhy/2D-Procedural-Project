@@ -4,6 +4,7 @@ using UnityEngine;
 /// Off-hand (left hand) controller - handles input, weapon binding, and delegates procedural animation to ProceduralArm2DRebuild.
 /// </summary>
 [DisallowMultipleComponent]
+[DefaultExecutionOrder(110)]
 public class OffHandController2D : MonoBehaviour
 {
     #region Inspector References

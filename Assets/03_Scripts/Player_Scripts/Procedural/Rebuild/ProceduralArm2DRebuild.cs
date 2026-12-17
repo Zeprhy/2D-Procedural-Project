@@ -6,6 +6,7 @@ using UnityEngine;
 /// Designed to be driven by RightHandController2D / OffHandController2D via simple API calls.
 /// </summary>
 [DisallowMultipleComponent]
+[DefaultExecutionOrder(120)]
 [AddComponentMenu("Procedural Animation/Procedural Arm 2D Rebuild")]
 public class ProceduralArm2DRebuild : MonoBehaviour
 {
@@ -118,6 +119,11 @@ public class ProceduralArm2DRebuild : MonoBehaviour
     private float _currentRecoil;
     private bool _isAiming;
     private Vector2 _lastAimTarget;
+
+    private float _currentHandGfxAngle;
+    private float _pendingHandGfxAngle;
+    private bool _hasPendingHandRotation;
+    private bool _loggedInvalidHandHierarchy;
 
     // Config structs (built from inspector values)
     private ProceduralArmMath2DRebuild.ReachSpringConfig _reachConfig;
@@ -272,6 +278,7 @@ public class ProceduralArm2DRebuild : MonoBehaviour
 
     /// <summary>
     /// Instantly snaps arm to aim target (no smoothing). Useful for spawn/teleport.
+    /// Updates pending hand pose without directly writing _handBone; ProceduralArmPostIK2D commits post-IK.
     /// </summary>
     public void SnapToAimTarget(Vector2 mouseWorldPos)
     {
@@ -290,12 +297,63 @@ public class ProceduralArm2DRebuild : MonoBehaviour
 
         if (_handBone != null)
         {
-            Quaternion rot = ProceduralArmMath2DRebuild.GetHandWorldRotation(_currentAimAngle, facingDir, _handAngleOffset);
-            _handBone.rotation = rot;
+            _currentHandGfxAngle = _currentAimAngle + _handAngleOffset;
+            _pendingHandGfxAngle = _currentHandGfxAngle;
+            _hasPendingHandRotation = true;
+        }
+        else
+        {
+            _hasPendingHandRotation = false;
         }
 
         _isAiming = true;
         _lastAimTarget = mouseWorldPos;
+    }
+
+    /// <summary>
+    /// Commits the pending GFX-space hand rotation to _handBone.localRotation after IKManager2D finishes solving.
+    /// Called exclusively by ProceduralArmPostIK2D.
+    /// </summary>
+    public void CommitHandBoneRotation()
+    {
+        if (!_hasPendingHandRotation) return;
+
+        if (_handBone == null || _gfxTransform == null)
+        {
+            _hasPendingHandRotation = false;
+            return;
+        }
+
+        if (_handBone == _gfxTransform || !_handBone.IsChildOf(_gfxTransform))
+        {
+            if (!_loggedInvalidHandHierarchy)
+            {
+                Debug.LogError(
+                    $"<color=red>[ProceduralArm2DRebuild]</color> '{_handBone.name}' harus merupakan child di bawah GFX '{_gfxTransform.name}' agar konversi Post-IK valid.",
+                    this);
+                _loggedInvalidHandHierarchy = true;
+            }
+            _hasPendingHandRotation = false;
+            return;
+        }
+
+        Quaternion parentInGfx = Quaternion.identity;
+        Transform cursor = _handBone.parent;
+        while (cursor != null && cursor != _gfxTransform)
+        {
+            parentInGfx = cursor.localRotation * parentInGfx;
+            cursor = cursor.parent;
+        }
+
+        if (cursor != _gfxTransform)
+        {
+            _hasPendingHandRotation = false;
+            return;
+        }
+
+        Quaternion targetInGfx = Quaternion.Euler(0f, 0f, _pendingHandGfxAngle);
+        _handBone.localRotation = Quaternion.Inverse(parentInGfx) * targetInGfx;
+        _hasPendingHandRotation = false;
     }
 
     #endregion
@@ -326,13 +384,18 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         _currentHandTargetPos = Vector3.SmoothDamp(_currentHandTargetPos, desiredHandPos, ref _handVelocity, 0.04f);
         _handTarget.position = _currentHandTargetPos;
 
-        // 7. Update hand bone rotation
+        // 7. Compute pending hand bone angle (committed post-IK)
         if (_handBone != null)
         {
             float straightPercent = Mathf.InverseLerp(_minReach, _maxReach, _currentReach);
             float effectiveOffset = Mathf.Lerp(_handAngleOffset, _handAngleOffset * 0.2f, straightPercent);
-            Quaternion rot = ProceduralArmMath2DRebuild.GetHandWorldRotation(finalAimAngle, facingDir, effectiveOffset);
-            _handBone.rotation = rot;
+            _currentHandGfxAngle = _currentAimAngle + effectiveOffset;
+            _pendingHandGfxAngle = _currentHandGfxAngle + _currentRecoil;
+            _hasPendingHandRotation = true;
+        }
+        else
+        {
+            _hasPendingHandRotation = false;
         }
 
         // 8. Update shoulder offset
@@ -356,14 +419,18 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         _currentHandTargetPos = Vector3.Lerp(_currentHandTargetPos, idlePos, dt * 10f);
         _handTarget.position = _currentHandTargetPos;
 
-        // Smooth to idle rotation
+        // Smooth to idle rotation in GFX-normalized angle space (committed post-IK)
         if (_handBone != null)
         {
-            Quaternion idleRot = ProceduralArmMath2DRebuild.GetIdleHandRotation(_idleAngle, facingDir);
-            Quaternion smoothed = Quaternion.Slerp(_handBone.rotation, idleRot, dt * 10f);
+            _currentHandGfxAngle = Mathf.LerpAngle(_currentHandGfxAngle, _idleAngle, dt * 10f);
 
-            // Recoil ditambahkan langsung (tidak ikut di-Slerp) supaya twitch tetap terlihat saat idle.
-            _handBone.rotation = smoothed * Quaternion.Euler(0f, 0f, _currentRecoil * facingDir);
+            // Recoil ditambahkan langsung (tidak ikut di-Lerp) supaya twitch tetap terlihat saat idle.
+            _pendingHandGfxAngle = _currentHandGfxAngle + _currentRecoil;
+            _hasPendingHandRotation = true;
+        }
+        else
+        {
+            _hasPendingHandRotation = false;
         }
 
         // Reset reach to minimum
@@ -418,6 +485,10 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         _aimAngleVelocity = 0f;
         _currentShoulderOffset = 0f;
         _currentRecoil = 0f;
+        _currentHandGfxAngle = _idleAngle;
+        _pendingHandGfxAngle = _idleAngle;
+        _hasPendingHandRotation = false;
+        _loggedInvalidHandHierarchy = false;
 
         if (_handTarget != null)
             _currentHandTargetPos = _handTarget.position;
