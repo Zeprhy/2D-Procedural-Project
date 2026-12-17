@@ -91,6 +91,23 @@ public class ProceduralArm2DRebuild : MonoBehaviour
 
     #region Runtime State
 
+    private struct DefaultArmConfig
+    {
+        public float minReach;
+        public float maxReach;
+        public float springStiffness;
+        public float springDamping;
+        public float minAimAngle;
+        public float maxAimAngle;
+        public float aimLagTime;
+        public float handAngleOffset;
+        public Vector2 idleOffset;
+        public float idleAngle;
+    }
+
+    private DefaultArmConfig _defaultConfig;
+    private bool _hasCachedDefaultConfig;
+
     private float _currentReach;
     private float _reachVelocity;
     private float _currentAimAngle;
@@ -147,6 +164,7 @@ public class ProceduralArm2DRebuild : MonoBehaviour
 
     private void Awake()
     {
+        CacheDefaultConfig();
         BuildConfigs();
         CacheInitialState();
     }
@@ -235,7 +253,20 @@ public class ProceduralArm2DRebuild : MonoBehaviour
     /// </summary>
     public void ResetToDefaultConfig()
     {
-        // Values already serialized in inspector, just rebuild configs
+        if (_hasCachedDefaultConfig)
+        {
+            _minReach = _defaultConfig.minReach;
+            _maxReach = _defaultConfig.maxReach;
+            _springStiffness = _defaultConfig.springStiffness;
+            _springDamping = _defaultConfig.springDamping;
+            _minAimAngle = _defaultConfig.minAimAngle;
+            _maxAimAngle = _defaultConfig.maxAimAngle;
+            _aimLagTime = _defaultConfig.aimLagTime;
+            _handAngleOffset = _defaultConfig.handAngleOffset;
+            _idleOffset = _defaultConfig.idleOffset;
+            _idleAngle = _defaultConfig.idleAngle;
+        }
+
         BuildConfigs();
     }
 
@@ -351,6 +382,24 @@ public class ProceduralArm2DRebuild : MonoBehaviour
     #endregion
 
     #region Helpers
+
+    private void CacheDefaultConfig()
+    {
+        _defaultConfig = new DefaultArmConfig
+        {
+            minReach = _minReach,
+            maxReach = _maxReach,
+            springStiffness = _springStiffness,
+            springDamping = _springDamping,
+            minAimAngle = _minAimAngle,
+            maxAimAngle = _maxAimAngle,
+            aimLagTime = _aimLagTime,
+            handAngleOffset = _handAngleOffset,
+            idleOffset = _idleOffset,
+            idleAngle = _idleAngle
+        };
+        _hasCachedDefaultConfig = true;
+    }
 
     private void BuildConfigs()
     {
