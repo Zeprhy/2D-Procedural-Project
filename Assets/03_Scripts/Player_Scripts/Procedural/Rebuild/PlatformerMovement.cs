@@ -87,6 +87,22 @@ public class PlatformerMovement : MonoBehaviour
     private readonly RaycastHit2D[] _groundRayHits = new RaycastHit2D[6];
     private readonly RaycastHit2D[] _stairRayHits = new RaycastHit2D[4];
 
+    // ===== TEMP DIAGNOSTIC FASE 4 — HAPUS SETELAH DIAGNOSIS =====
+    private bool _diagSnapshotInit;
+    private bool _diagPrevGrounded;
+    private bool _diagPrevHasGroundContact;
+    private bool _diagPrevIsClimbing;
+    private bool _diagPrevGraceActive;
+    private bool _diagPrevOnWalkableSlope;
+
+    private int _diagOverlapCount;
+    private string _diagOverlapColliderName = "none";
+    private int _diagOverlapColliderLayer = -1;
+
+    private float _diagLastFailTime = -999f;
+    private int _diagLastFailReason = -1;
+    // ===========================================================
+
     private void Start()
     {
         if (_rigidbody == null) _rigidbody = GetComponent<Rigidbody2D>();
@@ -120,12 +136,10 @@ public class PlatformerMovement : MonoBehaviour
         float dt = Time.fixedDeltaTime;
         Vector2 velocity = _rigidbody.linearVelocity;
 
-        // 1) Input cache (jump press/hold) dikonsumsi di FixedUpdate.
         bool jumpHeld = _jumpHeld;
         bool jumpPressed = _jumpPressed;
         _jumpPressed = false;
 
-        // 2) Horizontal movement (accel/decel/reversal + recoil) - perilaku existing dipertahankan.
         _recoilVelocityX = Mathf.MoveTowards(_recoilVelocityX, 0f, _recoilDecayRate * dt);
 
         float speedMultiplier = _isClimbing ? 0.6f : 1.0f;
@@ -145,19 +159,27 @@ public class PlatformerMovement : MonoBehaviour
         float finalVelX = velocity.x + movement + _recoilVelocityX;
         velocity = new Vector2(finalVelX, velocity.y);
 
-        // 3) Ground contact snapshot sebelum resolve climb/slope (konsisten dengan Rigidbody).
         UpdateGroundedState();
+        // DiagLogGroundSnapshot("pre"); //Temp
         bool groundedForControl = _isGrounded;
 
-        // 4) Stair climb punya prioritas (Plan 8.2): resolve sebelum slope projection.
         if (IsMoving && groundedForControl)
             HandleStepClimb(velocity);
         else
+        {
+            // // TEMP DIAGNOSTIC
+            // if (_isClimbing)
+            // {
+            //     Debug.Log($"[StairDiagnostic] CLIMB_CANCEL reason={(IsMoving ? "not_grounded" : "no_move_input")} " +
+            //             $"frame={Time.frameCount} fixedT={Time.fixedTime:F3} isMoving={IsMoving} isGrounded={_isGrounded} " +
+            //             $"hasContact={_hasGroundContact} graceTimer={_groundGraceTimer:F3} " +
+            //             $"climbRemaining={_climbRemaining:F3} bodyPos={_rigidbody.position} rbVel={_rigidbody.linearVelocity}");
+            // }
             CancelStepClimb();
+        }
 
         ApplyStepClimb(ref velocity);
 
-        // 5) Jump (tidak boleh dioverride slope projection). Hanya konsumsi press yang valid.
         bool didJump = false;
         if (jumpPressed && groundedForControl && !_isClimbing)
         {
@@ -169,7 +191,6 @@ public class PlatformerMovement : MonoBehaviour
             _groundGraceTimer = 0f;
         }
 
-        // 6) Slope tangent projection (hanya walkable slope, bukan climb, bukan jump tick, bukan airborne).
         bool canProjectOnSlope = !didJump
                                  && !_isClimbing
                                  && groundedForControl
@@ -182,13 +203,11 @@ public class PlatformerMovement : MonoBehaviour
             float signedSpeed = Vector2.Dot(velocity, tangent);
             velocity = tangent * signedSpeed;
 
-            // Hindari "nempel" turun saat grounded di slope tanpa input vertikal negatif.
             if (velocity.y < 0f && Mathf.Abs(targetSpeed) <= 0.01f)
                 velocity.y = 0f;
         }
         else
         {
-            // 7) Gravity/fall-low-jump hanya saat airborne / tidak diproyeksikan ke slope.
             if (velocity.y < 0f)
             {
                 velocity += Vector2.up * (Physics2D.gravity.y * (_fallMultiplier - 1) * dt);
@@ -199,11 +218,10 @@ public class PlatformerMovement : MonoBehaviour
             }
         }
 
-        // 8) Apply velocity final sekali per tick.
         _rigidbody.linearVelocity = velocity;
 
-        // Refresh snapshot kontak setelah resolve (tetap koheren untuk consumer frame berikutnya).
         UpdateGroundedState();
+        // DiagLogGroundSnapshot("post");
     }
 
     public void ApplyMicroRecoil(float recoilForce, float hitDirectionX) => _recoilVelocityX = -hitDirectionX * recoilForce;
@@ -220,6 +238,10 @@ public class PlatformerMovement : MonoBehaviour
 
     private void UpdateGroundedState()
     {
+        _diagOverlapCount = 0;
+        _diagOverlapColliderName = "none";
+        _diagOverlapColliderLayer = -1;
+
         Vector2 checkPoint = Vector2.zero;
         bool hasCheckPoint = _groundCheckPoint != null;
         if (hasCheckPoint)
@@ -240,6 +262,14 @@ public class PlatformerMovement : MonoBehaviour
         {
             int overlapCount = Physics2D.OverlapCircle(checkPoint, _groundCheckRadius, _groundContactFilter, _groundOverlapHits);
             detected = overlapCount > 0;
+
+            // TEMP DIAGNOSTIC
+            _diagOverlapCount = overlapCount;
+            if (overlapCount > 0 && _groundOverlapHits[0] != null)
+            {
+                _diagOverlapColliderName = _groundOverlapHits[0].name;
+                _diagOverlapColliderLayer = _groundOverlapHits[0].gameObject.layer;
+            }
 
             // Probe normal (raycast pendek ke bawah) untuk slope projection / snapshot kontak.
             Vector2 rayOrigin = checkPoint + Vector2.up * 0.15f;
@@ -327,6 +357,9 @@ public class PlatformerMovement : MonoBehaviour
 
         if (!hitLowerFound || hitUpperFound)
         {
+            RaycastHit2D allHit = Physics2D.Raycast(originLower, dir, _stepSearchDist);
+            bool allFound = allHit.collider != null;
+
             CancelStepClimb();
             return;
         }
@@ -353,7 +386,10 @@ public class PlatformerMovement : MonoBehaviour
 
         // Hindari memicu climb saat sedang airborne naik cepat (jump context).
         if (_isClimbing && currentVelocity.y > 0.1f && !_hasGroundContact)
+        {
+            Debug.Log("[StairDiagnostic] CLIMB_CANCEL reason=rising_no_contact ..."); // TEMP
             CancelStepClimb();
+        }
     }
 
     private void ApplyStepClimb(ref Vector2 velocity)
@@ -371,9 +407,7 @@ public class PlatformerMovement : MonoBehaviour
             _isClimbing = false;
             _climbRemaining = 0f;
 
-            // Transisi climb selesai: jangan hard-set Y ke 0 saat tidak stabil.
-            // Jika kontak ground terdeteksi, cukup cegah sisa dorong naik.
-            if (_hasGroundContact || _isGrounded)
+            if (_hasGroundContact)
                 velocity.y = Mathf.Min(velocity.y, 0f);
         }
     }
@@ -445,4 +479,52 @@ public class PlatformerMovement : MonoBehaviour
             Gizmos.DrawLine(originUpper, originUpper + Vector3.right * dir * _stepSearchDist);
         }
     }
+
+    // #region  Diagnose
+    //     // ===== TEMP DIAGNOSTIC FASE 4 — HAPUS SETELAH DIAGNOSIS =====
+    // private void DiagLogGroundSnapshot(string phase)
+    // {
+    //     bool graceActive = _groundGraceTimer > 0f;
+
+    //     if (_diagSnapshotInit &&
+    //         _diagPrevGrounded == _isGrounded &&
+    //         _diagPrevHasGroundContact == _hasGroundContact &&
+    //         _diagPrevIsClimbing == _isClimbing &&
+    //         _diagPrevGraceActive == graceActive &&
+    //         _diagPrevOnWalkableSlope == _isOnWalkableSlope)
+    //     {
+    //         return;
+    //     }
+
+    //     _diagSnapshotInit = true;
+    //     _diagPrevGrounded = _isGrounded;
+    //     _diagPrevHasGroundContact = _hasGroundContact;
+    //     _diagPrevIsClimbing = _isClimbing;
+    //     _diagPrevGraceActive = graceActive;
+    //     _diagPrevOnWalkableSlope = _isOnWalkableSlope;
+
+    //     Vector2 bodyPos = _rigidbody != null ? _rigidbody.position : (Vector2)transform.position;
+    //     Vector2 groundCheckPos = bodyPos;
+    //     if (_groundCheckPoint != null)
+    //         groundCheckPos = bodyPos + (Vector2)(_groundCheckPoint.position - transform.position);
+
+    //     Vector2 rbVel = _rigidbody != null ? _rigidbody.linearVelocity : Vector2.zero;
+    //     float inputX = _playerInput != null ? _playerInput.InputX : 0f;
+    //     string overlapLayerName = _diagOverlapColliderLayer >= 0
+    //         ? LayerMask.LayerToName(_diagOverlapColliderLayer)
+    //         : "none";
+
+    //     Debug.Log(
+    //         $"[StairDiagnostic] GROUND phase={phase} frame={Time.frameCount} fixedT={Time.fixedTime:F3} " +
+    //         $"isGrounded={_isGrounded} hasContact={_hasGroundContact} isClimbing={_isClimbing} " +
+    //         $"graceActive={graceActive} graceTimer={_groundGraceTimer:F3} " +
+    //         $"onWalkableSlope={_isOnWalkableSlope} " +
+    //         $"overlapCount={_diagOverlapCount} overlapCollider={_diagOverlapColliderName} " +
+    //         $"overlapLayer={overlapLayerName}({_diagOverlapColliderLayer}) " +
+    //         $"bodyPos={bodyPos} groundCheckPos={groundCheckPos} transformPos={(Vector2)transform.position} " +
+    //         $"rbVel={rbVel} groundNormal={_groundNormal} slopeAngle={_groundSlopeAngle:F1} " +
+    //         $"inputX={inputX:F2} isMoving={IsMoving} climbRemaining={_climbRemaining:F3}");
+    // }
+
+    // #endregion
 }
