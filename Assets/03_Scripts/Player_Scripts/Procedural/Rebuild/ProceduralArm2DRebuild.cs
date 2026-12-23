@@ -4,6 +4,10 @@ using UnityEngine;
 /// Runtime procedural arm controller for 2D characters.
 /// Handles reach spring, aim lag, two-bone IK, shoulder offset, recoil, and idle/rest poses.
 /// Designed to be driven by RightHandController2D / OffHandController2D via simple API calls.
+///
+/// Stage 1 (arm-pose source separation): _handTarget may point to a procedural proxy transform.
+/// Stage 2 (blend): ArmPoseBlendController reads ProceduralHandPosition / ProceduralHandGfxAngle
+/// and pushes a blended angle back via SetPendingHandGfxAngle before post-IK commit.
 /// </summary>
 [DisallowMultipleComponent]
 [DefaultExecutionOrder(120)]
@@ -15,19 +19,23 @@ public class ProceduralArm2DRebuild : MonoBehaviour
     [Header("References")]
     [SerializeField, Tooltip("Shoulder pivot transform (root of arm hierarchy)")]
     private Transform _shoulderPivot;
-    
-    [SerializeField, Tooltip("IK target transform (drives hand sprite / weapon)")]
+
+    [SerializeField, Tooltip("Pose output transform. After Stage 1: procedural proxy (Procedural_R_Hand / Procedural_L_Hand).")]
     private Transform _handTarget;
-    
+
     [SerializeField, Tooltip("Visual hand bone transform (receives rotation)")]
     private Transform _handBone;
-    
+
     [SerializeField, Tooltip("Graphics transform for facing direction (scale.x sign)")]
     private Transform _gfxTransform;
 
     [Header("Optional: Elbow Hint for Two-Bone IK")]
     [SerializeField, Tooltip("Optional transform used as pole vector for elbow bend direction")]
     private Transform _elbowHint;
+
+    [Header("Optional: Angle Space Reference")]
+    [SerializeField, Tooltip("Reference space for GFX-normalized hand angle. Empty -> use _gfxTransform.")]
+    private Transform _handAngleSpaceReference;
 
     #endregion
 
@@ -123,6 +131,7 @@ public class ProceduralArm2DRebuild : MonoBehaviour
     private float _currentHandGfxAngle;
     private float _pendingHandGfxAngle;
     private bool _hasPendingHandRotation;
+    private bool _pendingAngleOverridden; // Stage 2: true if ArmPoseBlendController set a blended angle this frame
     private bool _loggedInvalidHandHierarchy;
 
     // Config structs (built from inspector values)
@@ -136,7 +145,6 @@ public class ProceduralArm2DRebuild : MonoBehaviour
 
     #region Public Properties
 
-    /// <summary>Current facing direction (1 = right, -1 = left).</summary>
     public float FacingDirection
     {
         get
@@ -147,7 +155,6 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         }
     }
 
-    /// <summary>Current aim direction in world space (normalized).</summary>
     public Vector2 AimDirection
     {
         get
@@ -158,11 +165,17 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         }
     }
 
-    /// <summary>Current hand target world position.</summary>
     public Vector3 HandTargetPosition => _handTarget != null ? _handTarget.position : _currentHandTargetPos;
-
-    /// <summary>Whether the arm is currently aiming (not in idle/rest pose).</summary>
     public bool IsAiming => _isAiming;
+
+    /// <summary>Stage 1: current procedural output world position (proxy or internal fallback).</summary>
+    public Vector3 ProceduralHandPosition => _handTarget != null ? _handTarget.position : _currentHandTargetPos;
+
+    /// <summary>Stage 1: current procedural output hand angle in GFX-normalized space (degrees).</summary>
+    public float ProceduralHandGfxAngle => _hasPendingHandRotation ? _pendingHandGfxAngle : _currentHandGfxAngle;
+
+    /// <summary>Reference transform for GFX-normalized angle space. Null only if neither field assigned.</summary>
+    public Transform HandAngleSpaceReference => _handAngleSpaceReference != null ? _handAngleSpaceReference : _gfxTransform;
 
     #endregion
 
@@ -188,15 +201,10 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         float dt = Time.deltaTime;
 
         if (_isAiming)
-        {
             UpdateAiming(facingDir, dt);
-        }
         else
-        {
             UpdateIdle(facingDir, dt);
-        }
 
-        // Apply shoulder offset to shoulder pivot (if enabled)
         if (_useShoulderOffset && _shoulderPivot != null)
         {
             Vector3 localPos = _shoulderPivot.localPosition;
@@ -209,37 +217,24 @@ public class ProceduralArm2DRebuild : MonoBehaviour
 
     #region Public API
 
-    /// <summary>
-    /// Sets the aim target for this frame. Call every frame from controller (e.g., RightHandController2D).
-    /// </summary>
-    /// <param name="mouseWorldPos">Mouse position in world space.</param>
-    /// <param name="isAiming">Whether the player is currently aiming (holding aim button).</param>
     public void SetAimTarget(Vector2 mouseWorldPos, bool isAiming)
     {
         _lastAimTarget = mouseWorldPos;
         _isAiming = isAiming;
     }
 
-    /// <summary>
-    /// Adds recoil impulse (degrees) to the arm. Call when weapon fires.
-    /// </summary>
-    /// <param name="recoilDegrees">Recoil impulse in degrees (positive = upward kick).</param>
     public void AddRecoil(float recoilDegrees)
     {
-        _currentRecoil = ProceduralArmMath2DRebuild.UpdateRecoil(_currentRecoil, recoilDegrees, _recoilConfig, 0f); // immediate add
+        _currentRecoil = ProceduralArmMath2DRebuild.UpdateRecoil(_currentRecoil, recoilDegrees, _recoilConfig, 0f);
     }
 
-    /// <summary>
-    /// Updates configuration from a weapon (optional). Called when weapon is equipped.
-    /// </summary>
     public void ApplyWeaponConfig(WeaponLogic weapon)
     {
         if (weapon == null) return;
-        
+
         BaseWeaponSO data = weapon.WeaponData;
         if (data == null || !data.OverrideArmConfig) return;
 
-        // Override arm config from weapon
         _minReach = data.MinReach;
         _maxReach = data.MaxReach;
         _springStiffness = data.SpringStiffness;
@@ -254,9 +249,6 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         BuildConfigs();
     }
 
-    /// <summary>
-    /// Resets arm to default config (call when unequipping weapon).
-    /// </summary>
     public void ResetToDefaultConfig()
     {
         if (_hasCachedDefaultConfig)
@@ -276,10 +268,6 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         BuildConfigs();
     }
 
-    /// <summary>
-    /// Instantly snaps arm to aim target (no smoothing). Useful for spawn/teleport.
-    /// Updates pending hand pose without directly writing _handBone; ProceduralArmPostIK2D commits post-IK.
-    /// </summary>
     public void SnapToAimTarget(Vector2 mouseWorldPos)
     {
         if (_shoulderPivot == null || _handTarget == null) return;
@@ -300,6 +288,7 @@ public class ProceduralArm2DRebuild : MonoBehaviour
             _currentHandGfxAngle = _currentAimAngle + _handAngleOffset;
             _pendingHandGfxAngle = _currentHandGfxAngle;
             _hasPendingHandRotation = true;
+            _pendingAngleOverridden = false;
         }
         else
         {
@@ -310,10 +299,21 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         _lastAimTarget = mouseWorldPos;
     }
 
-    /// <summary>
-    /// Commits the pending GFX-space hand rotation to _handBone.localRotation after IKManager2D finishes solving.
-    /// Called exclusively by ProceduralArmPostIK2D.
-    /// </summary>
+    /// <summary>Stage 2: ArmPoseBlendController supplies the blended GFX-space angle before post-IK commit.</summary>
+    public void SetPendingHandGfxAngle(float blendedGfxAngle)
+    {
+        if (_handBone == null) return;
+        _pendingHandGfxAngle = blendedGfxAngle;
+        _hasPendingHandRotation = true;
+        _pendingAngleOverridden = true;
+    }
+
+    /// <summary>Stage 2: clear the override so the next LateUpdate recomputes procedural angle.</summary>
+    public void ClearPendingHandGfxAngleOverride()
+    {
+        _pendingAngleOverridden = false;
+    }
+
     public void CommitHandBoneRotation()
     {
         if (!_hasPendingHandRotation) return;
@@ -354,6 +354,7 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         Quaternion targetInGfx = Quaternion.Euler(0f, 0f, _pendingHandGfxAngle);
         _handBone.localRotation = Quaternion.Inverse(parentInGfx) * targetInGfx;
         _hasPendingHandRotation = false;
+        _pendingAngleOverridden = false;
     }
 
     #endregion
@@ -365,46 +366,36 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         Vector2 toMouse = _lastAimTarget - (Vector2)_shoulderPivot.position;
         float dist = toMouse.magnitude;
 
-        // 1. Update reach spring
         _currentReach = ProceduralArmMath2DRebuild.UpdateSpringReach(dist, _reachConfig, ref _reachVelocity, _currentReach, dt);
-
-        // 2. Update aim angle with lag
         _currentAimAngle = ProceduralArmMath2DRebuild.UpdateAimAngle(toMouse, facingDir, _aimConfig, ref _aimAngleVelocity, _currentAimAngle);
-
-        // 3. Update recoil recovery
         _currentRecoil = ProceduralArmMath2DRebuild.UpdateRecoil(_currentRecoil, 0f, _recoilConfig, dt);
 
-        // 4. Compute final aim angle with recoil
         float finalAimAngle = _currentAimAngle + _currentRecoil;
 
-        // 5. Compute hand world position
         Vector3 desiredHandPos = ProceduralArmMath2DRebuild.GetHandWorldPos(_shoulderPivot.position, _currentReach, finalAimAngle, facingDir);
-
-        // 6. Smooth hand target position (small damp for visual polish)
         _currentHandTargetPos = Vector3.SmoothDamp(_currentHandTargetPos, desiredHandPos, ref _handVelocity, 0.04f);
         _handTarget.position = _currentHandTargetPos;
 
-        // 7. Compute pending hand bone angle (committed post-IK)
         if (_handBone != null)
         {
             float straightPercent = Mathf.InverseLerp(_minReach, _maxReach, _currentReach);
             float effectiveOffset = Mathf.Lerp(_handAngleOffset, _handAngleOffset * 0.2f, straightPercent);
             _currentHandGfxAngle = _currentAimAngle + effectiveOffset;
-            _pendingHandGfxAngle = _currentHandGfxAngle + _currentRecoil;
-            _hasPendingHandRotation = true;
+
+            if (!_pendingAngleOverridden)
+            {
+                _pendingHandGfxAngle = _currentHandGfxAngle + _currentRecoil;
+                _hasPendingHandRotation = true;
+            }
         }
         else
         {
             _hasPendingHandRotation = false;
         }
 
-        // 8. Update shoulder offset
         if (_useShoulderOffset)
-        {
             _currentShoulderOffset = ProceduralArmMath2DRebuild.UpdateShoulderOffset(_currentAimAngle, _shoulderConfig, ref _currentShoulderOffset, dt);
-        }
 
-        // 9. Two-Bone IK (optional, drives elbow hint if assigned)
         if (_useTwoBoneIK && _elbowHint != null)
         {
             var (elbowPos, _, _, _) = ProceduralArmMath2DRebuild.SolveTwoBoneIK(_shoulderPivot.position, _currentHandTargetPos, _ikConfig);
@@ -414,35 +405,30 @@ public class ProceduralArm2DRebuild : MonoBehaviour
 
     private void UpdateIdle(float facingDir, float dt)
     {
-        // Smooth to idle position
         Vector3 idlePos = ProceduralArmMath2DRebuild.GetIdleHandPos(_shoulderPivot.position, _idleOffset, facingDir);
         _currentHandTargetPos = Vector3.Lerp(_currentHandTargetPos, idlePos, dt * 10f);
         _handTarget.position = _currentHandTargetPos;
 
-        // Smooth to idle rotation in GFX-normalized angle space (committed post-IK)
         if (_handBone != null)
         {
             _currentHandGfxAngle = Mathf.LerpAngle(_currentHandGfxAngle, _idleAngle, dt * 10f);
 
-            // Recoil ditambahkan langsung (tidak ikut di-Lerp) supaya twitch tetap terlihat saat idle.
-            _pendingHandGfxAngle = _currentHandGfxAngle + _currentRecoil;
-            _hasPendingHandRotation = true;
+            if (!_pendingAngleOverridden)
+            {
+                _pendingHandGfxAngle = _currentHandGfxAngle + _currentRecoil;
+                _hasPendingHandRotation = true;
+            }
         }
         else
         {
             _hasPendingHandRotation = false;
         }
 
-        // Reset reach to minimum
         _currentReach = Mathf.MoveTowards(_currentReach, _minReach, dt * 5f);
 
-        // Recover shoulder offset
         if (_useShoulderOffset)
-        {
             _currentShoulderOffset = Mathf.MoveTowards(_currentShoulderOffset, 0f, _shoulderOffsetSpeed * dt);
-        }
 
-        // Recover recoil
         _currentRecoil = ProceduralArmMath2DRebuild.UpdateRecoil(_currentRecoil, 0f, _recoilConfig, dt);
     }
 
@@ -488,6 +474,7 @@ public class ProceduralArm2DRebuild : MonoBehaviour
         _currentHandGfxAngle = _idleAngle;
         _pendingHandGfxAngle = _idleAngle;
         _hasPendingHandRotation = false;
+        _pendingAngleOverridden = false;
         _loggedInvalidHandHierarchy = false;
 
         if (_handTarget != null)
@@ -522,7 +509,6 @@ public class ProceduralArm2DRebuild : MonoBehaviour
             Gizmos.DrawWireSphere(_elbowHint.position, 0.03f);
         }
 
-        // Draw reach range
         Gizmos.color = new Color(1f, 0.5f, 0f, 0.3f);
         Gizmos.DrawWireSphere(_shoulderPivot.position, _maxReach);
         Gizmos.color = new Color(1f, 0f, 0f, 0.3f);
