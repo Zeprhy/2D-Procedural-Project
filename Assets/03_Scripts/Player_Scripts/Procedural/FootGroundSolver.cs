@@ -48,42 +48,22 @@ public class FootGroundSolver
     }
 
     /// <summary>
-    /// Cari tread tangga:
-    /// - primary di predictedX
-    /// - forward probe untuk tread di balik riser
-    /// - back probe jika predictedX jatuh di tread yang terlalu tinggi
-    /// Kandidat dibatasi rise relatif support agar tidak melompati dua anak tangga.
+    /// Cari tread tangga: ray utama straight-down di predictedX; jika invalid (riser/steep/miss),
+    /// probe maju untuk menemukan tread di balik riser.
     /// </summary>
     public FootGroundSample SampleStairTread(
         float predictedX, float bodyY, float moveDir, float probeDistance,
-        float maxDistance, float maxSlopeAngle, float footYOffset, float z,
-        float referenceSupportY, float maxStepRise)
+        float maxDistance, float maxSlopeAngle, float footYOffset, float z)
     {
+        // Primary: straight down at predicted X
         Vector2 primaryOrigin = new Vector2(predictedX, bodyY + 1.2f);
-        FootGroundSample primary = SampleGround(primaryOrigin, maxDistance + 1.2f, maxSlopeAngle, footYOffset, z);
+        FootGroundSample sample = SampleGround(primaryOrigin, maxDistance + 1.2f, maxSlopeAngle, footYOffset, z);
+        if (sample.valid) return sample;
 
-        float forwardX = predictedX + moveDir * probeDistance;
-        Vector2 forwardOrigin = new Vector2(forwardX, bodyY + 1.5f);
-        FootGroundSample forward = SampleGround(forwardOrigin, maxDistance + 1.5f, maxSlopeAngle, footYOffset, z);
-
-        float backX = predictedX - moveDir * probeDistance;
-        Vector2 backOrigin = new Vector2(backX, bodyY + 1.5f);
-        FootGroundSample back = SampleGround(backOrigin, maxDistance + 1.5f, maxSlopeAngle, footYOffset, z);
-
-        bool primaryOk = primary.valid && (primary.point.y - referenceSupportY) <= maxStepRise;
-        bool forwardOk = forward.valid && (forward.point.y - referenceSupportY) <= maxStepRise;
-        bool backOk = back.valid && (back.point.y - referenceSupportY) <= maxStepRise;
-
-        if (forwardOk && (!primaryOk || forward.point.y > primary.point.y + 0.02f))
-            return forward;
-
-        if (primaryOk)
-            return primary;
-
-        if (backOk)
-            return back;
-
-        return default;
+        // Fallback: probe melewati riser untuk cari tread di atasnya
+        float probeX = predictedX + moveDir * probeDistance;
+        Vector2 probeOrigin = new Vector2(probeX, bodyY + 1.5f);
+        return SampleGround(probeOrigin, maxDistance + 1.5f, maxSlopeAngle, footYOffset, z);
     }
 
     private static FootGroundSample BuildSample(RaycastHit2D hit, float maxSlopeAngle, float footYOffset, float z)
@@ -115,6 +95,7 @@ public class FootGroundSolver
     }
 }
 
+/// <summary>Hasil sampling ground untuk satu kaki. Dipakai internal antara solver dan main controller.</summary>
 public struct FootGroundSample
 {
     public bool valid;
