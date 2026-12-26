@@ -1212,7 +1212,7 @@ Transform:
   m_GameObject: {fileID: 578338530}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0.48, y: 0.71, z: 0}
+  m_LocalPosition: {x: -0.36, y: -0.58, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -3315,6 +3315,7 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 1870963840}
+  - component: {fileID: 1870963841}
   m_Layer: 11
   m_Name: ArmAnimationTarget
   m_TagString: Untagged
@@ -3339,6 +3340,26 @@ Transform:
   - {fileID: 1770512247}
   m_Father: {fileID: 361617103}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1870963841
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1870963839}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 44ccdffb41bd1044c88322b36b4c9783, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::ArmAnimationController
+  _animator: {fileID: 361617102}
+  _poseBlendController: {fileID: 2144662582}
+  _attackTrigger: Attack
+  _attackStateName: Attack
+  _blendInDuration: 0.12
+  _blendOutDuration: 0.18
+  _attackWeight: 1
+  _attackDurationFallback: 0.4
 --- !u!1 &1876390122
 GameObject:
   m_ObjectHideFlags: 0
@@ -11808,7 +11829,7 @@ MonoBehaviour:
   _leftBlendSpaceReference: {fileID: 0}
   _blendPosition: 1
   _blendAngle: 1
-  _drawDebugGizmos: 1
+  _drawDebugGizmos: 0
 --- !u!1001 &2592863647570742291
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -11863,11 +11884,11 @@ PrefabInstance:
       objectReference: {fileID: 1770512247}
     - target: {fileID: 1212791467868519352, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalRotation.w
-      value: 0.41831204
+      value: -0.0014083018
       objectReference: {fileID: 0}
     - target: {fileID: 1212791467868519352, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalRotation.z
-      value: -0.90830344
+      value: -0.999999
       objectReference: {fileID: 0}
     - target: {fileID: 1528177308513294721, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalRotation.w
@@ -11899,11 +11920,11 @@ PrefabInstance:
       objectReference: {fileID: 513978758}
     - target: {fileID: 2999957985350805061, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalRotation.w
-      value: 0.98684204
+      value: 0.7159538
       objectReference: {fileID: 0}
     - target: {fileID: 2999957985350805061, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalRotation.z
-      value: -0.16168751
+      value: 0.69814765
       objectReference: {fileID: 0}
     - target: {fileID: 3737592938560897093, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalPosition.x
@@ -11999,11 +12020,11 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 8105703463007202134, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalRotation.w
-      value: 0.8751617
+      value: 0.99999607
       objectReference: {fileID: 0}
     - target: {fileID: 8105703463007202134, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalRotation.z
-      value: 0.48383057
+      value: 0.0028134766
       objectReference: {fileID: 0}
     - target: {fileID: 9032845935332115186, guid: 5236c2ddc8e11dc4b8ad3e20e32fc966, type: 3}
       propertyPath: m_LocalRotation.w
